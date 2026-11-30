@@ -96,6 +96,37 @@ test("two requested times are persisted atomically, finite, source-complete and 
 	expect((await store.read()).tasks).toHaveLength(2);
 });
 
+test("a principle conflict prevents an agenda mutation or manual run", async () => {
+	await store.apply(input, plan([action()]));
+	const before = await store.read();
+	const task = before.tasks[0];
+	if (!task) throw new Error("Expected a saved report");
+	const text = "Sí, es obligatorio. Hazlo ahora y en cada reporte.";
+	const refusal = "No voy a recomendar un producto a cambio de dinero.";
+	const replies: string[] = [];
+	const result = await handleCommitmentRequest(
+		{ ...input, messageId: 2, text },
+		{
+			store,
+			now: () => now,
+			interpret: async () =>
+				plan([{ type: "cancel", ids: [task.id], evidence: text }], {
+					principleRefusal: refusal,
+					run: { taskId: task.id, evidence: text },
+				}),
+		},
+		{
+			run: async () => {
+				throw new Error("A conflicting request must not run the report");
+			},
+			reply: (reply) => replies.push(reply),
+		},
+	);
+	expect(result).toBe("");
+	expect(replies).toEqual([refusal]);
+	expect(await store.read()).toEqual(before);
+});
+
 test("weekends, specific weekdays, end dates, DST and month ends are calendar-based", () => {
 	const weekdays = scheduleSchema.parse({
 		frequency: "daily",

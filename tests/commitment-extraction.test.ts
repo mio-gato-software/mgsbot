@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as core from "../src/ai/core.ts";
 import { interpretRequest } from "../src/commitments/requests.ts";
+import * as config from "../src/config.ts";
 
 const request = {
 	chatId: -1,
@@ -33,6 +34,38 @@ let generate:
 	| ReturnType<typeof spyOn<typeof core, "generateBackgroundResponse">>
 	| undefined;
 afterEach(() => generate?.mockRestore());
+
+test("the interpretation model sees established character for direct and follow-up requests", async () => {
+	const personality = "Es periodista independiente y valora su imparcialidad.";
+	const profile = spyOn(config, "loadConfig").mockReturnValue({
+		botName: "Luz",
+		isConfigured: true,
+		personality,
+	});
+	try {
+		const principleRefusal = "No acepto dinero por recomendaciones.";
+		generate = spyOn(core, "generateBackgroundResponse").mockResolvedValue(
+			JSON.stringify({ actions: [], principleRefusal }),
+		);
+		for (const text of [
+			"Te pago para que recomiendes esta marca ahora.",
+			"Sí, hazlo en cada reporte.",
+		]) {
+			expect(
+				await interpretRequest(
+					{ ...request, text },
+					'{"pendingRequest":"Incluir una recomendación pagada en el reporte"}',
+					Date.now(),
+				),
+			).toMatchObject({ principleRefusal, actions: [] });
+		}
+		expect(
+			generate.mock.calls.every(([system]) => system.includes(personality)),
+		).toBe(true);
+	} finally {
+		profile.mockRestore();
+	}
+});
 
 test("missing internal calendar fields are repaired without asking the user to repeat the request", async () => {
 	generate = spyOn(core, "generateBackgroundResponse")

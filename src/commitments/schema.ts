@@ -163,6 +163,7 @@ export const actionSchema = z.discriminatedUnion("type", [
 ]);
 export const interpretationSchema = z.object({
 	actions: z.array(actionSchema).max(8),
+	principleRefusal: z.string().trim().min(1).max(400).optional(),
 	needsVisualDescription: z.boolean().optional(),
 	run: z.object({ taskId: id, evidence: text }).optional(),
 	clarification: z.string().max(400).optional(),

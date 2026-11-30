@@ -1,3 +1,4 @@
+import { CHARACTER_COHERENCE } from "../../character-guidance.ts";
 import { loadConfig } from "../../config.ts";
 import type { PromptContext, PromptSection } from "../types.ts";
 
@@ -31,7 +32,7 @@ export const rulesBehavior: PromptSection = {
 	id: "rules.behavior",
 	render(ctx: PromptContext) {
 		const customRules = ctx.botRules ?? {};
-		const bullets = [...BEHAVIOR_BULLETS];
+		const bullets = [CHARACTER_COHERENCE, ...BEHAVIOR_BULLETS];
 		if (!ctx.mode.fullAccess) {
 			bullets.push(PHOTO_BULLET);
 		}

@@ -279,6 +279,12 @@ describe("section: character.preferences", () => {
 });
 
 describe("section: rules.behavior", () => {
+	test("conversation prompts ask the model to reason from the character in context", async () => {
+		const out = await rulesBehavior.render(makeCtx({ botRules: {} }));
+		expect(out).toContain("established identity, convictions, loyalties");
+		expect(out).toContain("Describing, comparing, or reporting other views");
+	});
+
 	test("includes photo bullet in normal mode", async () => {
 		const out = (await rulesBehavior.render(makeCtx())) ?? "";
 		expect(out).toContain("If asked for a photo");

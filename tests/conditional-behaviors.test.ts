@@ -178,8 +178,8 @@ test("a one-time report can deliver its conditional image once after completion"
 	);
 });
 
-test("false or unknown conditions never generate or send an effect", async () => {
-	for (const outcome of ["not_matched", "unknown"] as const)
+test("false, unknown or blocked conditions never generate or send an effect", async () => {
+	for (const outcome of ["not_matched", "unknown", "blocked"] as const)
 		await runTaskBehaviors(task, observation(), {
 			...services,
 			evaluate: async () => ({
