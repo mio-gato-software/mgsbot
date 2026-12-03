@@ -230,6 +230,7 @@ export async function classifyGroupTurn(
 		(message) => message.role === "model",
 	);
 	const messageAt = messageDate ? messageDate * 1000 : Date.now();
+	const replyTargetId = ctx.message?.reply_to_message?.from?.id;
 	const decision = await classifyGroupSocialIntent({
 		mode: "message",
 		botName: getBotName(),
@@ -244,6 +245,10 @@ export async function classifyGroupTurn(
 		replyContext: toClassifierReplyContext(
 			getTelegramReplyContext(ctx, ctx.me.id),
 		),
+		replyTargetIsSameSpeaker:
+			replyTargetId === undefined || !ctx.from
+				? undefined
+				: replyTargetId === ctx.from.id,
 	});
 	if (decision?.addressing === "continuation" && !lastBotMessage) return null;
 	return decision;
