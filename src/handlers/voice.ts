@@ -8,8 +8,8 @@ import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
+	processConversation,
 } from "../conversation.ts";
-import { claimGroupContinuationSlot } from "../group-state.ts";
 import { log } from "../logger.ts";
 import { downloadAndTranscribe } from "../media-handlers.ts";
 import { isTimeoutError } from "../operation-deadline.ts";
@@ -24,7 +24,6 @@ import {
 	classifyGroupTurn,
 	getTelegramReplyContext,
 	isUsableTranscription,
-	processConversationAndTrackGroupContinuation,
 	resolveMediaMention,
 	shouldTranscribePassiveGroupVoice,
 	truncatePassiveVoiceTranscript,
@@ -38,13 +37,10 @@ async function routeGroupTranscribedVoice(
 	userName: string,
 	initialMentionType: MentionType,
 ): Promise<void> {
-	const chatId = ctx.chat?.id;
-	if (!chatId) return;
-
 	const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
 	const content = buildVoiceContent(userName, transcription);
 	if (initialMentionType !== "none") {
-		await processConversationAndTrackGroupContinuation(
+		await processConversation(
 			ctx,
 			buildReplyAwareTextContent(content, replyContext),
 			userName,
@@ -70,7 +66,7 @@ async function routeGroupTranscribedVoice(
 
 	const decision = await classifyGroupTurn(ctx, transcription, userName);
 	if (decision?.addressing === "direct" && decision.action === "respond") {
-		await processConversationAndTrackGroupContinuation(
+		await processConversation(
 			ctx,
 			buildReplyAwareTextContent(content, replyContext),
 			userName,
@@ -98,23 +94,17 @@ async function routeGroupTranscribedVoice(
 	if (replyContext && !replyContext.isBot) return;
 	if (decision?.addressing !== "continuation" || decision.action !== "respond")
 		return;
-	if (!claimGroupContinuationSlot(chatId)) return;
 
-	await processConversationAndTrackGroupContinuation(
-		ctx,
-		passiveContent,
-		userName,
-		{
-			mentionType: "none",
-			botOff: isBotOff(),
-			isSleepingHour: isSleepingHour(),
-			isVoiceMessage: true,
-			directUserText: transcription,
-			skipHistoricalContext: true,
-			userTurnAlreadyRecorded: true,
-			groupContinuation: true,
-		},
-	);
+	await processConversation(ctx, passiveContent, userName, {
+		mentionType: "none",
+		botOff: isBotOff(),
+		isSleepingHour: isSleepingHour(),
+		isVoiceMessage: true,
+		directUserText: transcription,
+		skipHistoricalContext: true,
+		userTurnAlreadyRecorded: true,
+		groupContinuation: true,
+	});
 }
 
 export function registerVoiceHandlers(bot: Bot, botToken: string): void {
@@ -169,18 +159,13 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 			}
 
 			const content = buildVoiceContent(userName, transcription);
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				content,
-				userName,
-				{
-					mentionType,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-					isVoiceMessage: true,
-					directUserText: transcription,
-				},
-			);
+			await processConversation(ctx, content, userName, {
+				mentionType,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+				isVoiceMessage: true,
+				directUserText: transcription,
+			});
 		} catch (error) {
 			if (isTimeoutError(error) && (!isGroup || mentionType !== "none"))
 				throw error;
@@ -231,16 +216,11 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 					);
 			}
 			const content = `[Audio from ${userName}]: ${transcription}`;
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				content,
-				userName,
-				{
-					mentionType,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-				},
-			);
+			await processConversation(ctx, content, userName, {
+				mentionType,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+			});
 		} catch (error) {
 			if (isTimeoutError(error)) throw error;
 			log.error("[audio handler] Error:", error);

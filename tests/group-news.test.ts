@@ -11,10 +11,7 @@ import {
 	scheduleGroupNews,
 	selectGroupNewsStory,
 } from "../src/group-news.ts";
-import {
-	claimGroupContinuationSlot,
-	resetGroupState,
-} from "../src/group-state.ts";
+import { canAutoReplyInGroup, resetGroupState } from "../src/group-state.ts";
 import { loadSensory } from "../src/memory/sensory.ts";
 import { readStore, writeStore } from "../src/memory/storage.ts";
 import { memoryPath } from "../src/runtime-paths.ts";
@@ -108,7 +105,7 @@ describe("group news", () => {
 			expect(botNow(time).hour()).toBeLessThan(21);
 		}
 	});
-	test("research and send survive restart without duplicates; replies can continue", async () => {
+	test("news survives restart, is remembered, and uses the spontaneous reply budget", async () => {
 		const { service, api, deps } = await setup();
 		await Promise.all([
 			service.tick(
@@ -132,7 +129,7 @@ describe("group news", () => {
 		expect((await loadSensory(chatId)).messages.at(-1)?.content).toContain(
 			source.url,
 		);
-		expect(claimGroupContinuationSlot(chatId, now)).toBe(true);
+		expect(canAutoReplyInGroup(chatId, now)).toBe(false);
 	});
 	test("disabled, off, sleeping and non-group targets do no work", async () => {
 		const { service, api, deps } = await setup();

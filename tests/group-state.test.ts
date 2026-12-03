@@ -2,8 +2,6 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import {
 	canAutoReplyInGroup,
 	canEvaluateSpontaneousReplyInGroup,
-	claimGroupContinuationSlot,
-	openGroupContinuationWindow,
 	registerGroupAutoReply,
 	registerSpontaneousReplyEvaluation,
 	resetGroupState,
@@ -49,31 +47,5 @@ describe("spontaneous evaluation cooldown", () => {
 		expect(canEvaluateSpontaneousReplyInGroup(CHAT, T0 + 10 * 60 * 1000)).toBe(
 			true,
 		);
-	});
-});
-
-describe("continuation windows", () => {
-	test("no window means no claim", () => {
-		expect(claimGroupContinuationSlot(CHAT, T0)).toBe(false);
-	});
-
-	test("an open window grants up to 6 messages", () => {
-		openGroupContinuationWindow(CHAT, T0);
-		for (let i = 0; i < 6; i++) {
-			expect(claimGroupContinuationSlot(CHAT, T0 + i)).toBe(true);
-		}
-		expect(claimGroupContinuationSlot(CHAT, T0 + 7)).toBe(false);
-	});
-
-	test("window expires after 15 minutes", () => {
-		openGroupContinuationWindow(CHAT, T0);
-		expect(claimGroupContinuationSlot(CHAT, T0 + 15 * 60 * 1000)).toBe(false);
-	});
-
-	test("reopening a window resets the message budget", () => {
-		openGroupContinuationWindow(CHAT, T0);
-		for (let i = 0; i < 6; i++) claimGroupContinuationSlot(CHAT, T0 + i);
-		openGroupContinuationWindow(CHAT, T0 + 100);
-		expect(claimGroupContinuationSlot(CHAT, T0 + 101)).toBe(true);
 	});
 });

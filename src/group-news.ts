@@ -4,11 +4,7 @@ import { generateBackgroundResponse, generateResponse } from "./ai/core.ts";
 import { trackBackground } from "./background-tasks.ts";
 import { botNow, getDateString, getWeekStart } from "./bot-time.ts";
 import { isBotConfigured } from "./config.ts";
-import {
-	canAutoReplyInGroup,
-	openGroupContinuationWindow,
-	registerGroupAutoReply,
-} from "./group-state.ts";
+import { canAutoReplyInGroup, registerGroupAutoReply } from "./group-state.ts";
 import { log } from "./logger.ts";
 import { loadWorkingMemory } from "./memory/episodes.ts";
 import {
@@ -390,7 +386,6 @@ export class GroupNewsService {
 			].slice(-12);
 			await save();
 			registerGroupAutoReply(chatId, this.deps.now());
-			openGroupContinuationWindow(chatId, this.deps.now());
 			const overflow = await addMessageToSensory(fresh, {
 				role: "model",
 				content: message,

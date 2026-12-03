@@ -339,7 +339,7 @@ describe("section: rules.group", () => {
 	test("allows unmentioned continuation after the bot has spoken", async () => {
 		const out =
 			(await rulesGroup.render(makeCtx({ groupContinuation: true }))) ?? "";
-		expect(out).toContain("recently spoke");
+		expect(out).toContain("continuing an earlier exchange");
 		expect(out).toContain("several consecutive messages");
 		expect(out).toContain("play along");
 		expect(out).toContain("[QUOTE_REPLY]");

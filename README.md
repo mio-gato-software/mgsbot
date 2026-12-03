@@ -40,6 +40,8 @@ You'll need a Telegram bot token from [@BotFather](https://t.me/BotFather), your
 | “Every Friday at 8 am, send me the weekend forecast for Madrid.” | The bot looks up the forecast at delivery time. Recurring tasks run for up to one calendar month and can be renewed in chat. |
 | A public article link with “What does the author argue?” | The bot reads the linked page. Add `BRAVE_API_KEY` if you also want it to search for sources. |
 
+In a group, the bot can pick up a clear follow-up after a pause while the earlier exchange is still in its recent context. You can also reply to its message or tag it directly.
+
 Weather uses Open-Meteo and needs no extra key. YouTube analysis requires `GOOGLE_API_KEY`. Set `ENABLE_FOLLOW_UPS=true` or `ENABLE_CHECK_INS=true` to let the bot start conversations in your DMs. With Brave search and an allowed group, it can also post a weekly news item. [Configuration options](.env.sample) · [Agenda and research](docs/agenda-and-preferences.md) · [Weather](docs/weather.md)
 
 ## Profile, rules, and character image

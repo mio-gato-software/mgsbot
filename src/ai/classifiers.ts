@@ -17,6 +17,7 @@ import {
 import {
 	classifyWithTypedProvider,
 	editIntentWithTypedProvider,
+	GROUP_REPLY_MIN_CONFIDENCE,
 	groupExchangeGuidance,
 	groupImageGuidance,
 	repeatedSelfieWithTypedProvider,
@@ -49,6 +50,7 @@ export interface GroupMessageIntentInput {
 	imageAttached?: boolean;
 	recentMessages: ConversationMessage[];
 	lastBotMessage?: string;
+	minutesSinceLastBotMessage?: number;
 	replyContext?: {
 		speaker: string;
 		message: string;
@@ -144,7 +146,7 @@ Mode: ${input.mode}
 Addressing labels:
 - direct: The latest message speaks to the bot, asks the bot a question, gives the bot an instruction, greets the bot, or clearly invites the bot to answer.
 - about_bot: The latest message mentions the bot as a topic, joke, complaint, or aside, but is not speaking to the bot.
-- continuation: The bot recently spoke and the latest message likely engages with that bot message or asks the bot to continue.
+- continuation: The latest message likely engages with an earlier bot message or asks the bot to continue.
 - ambient: Group members are talking among themselves; the bot is not socially addressed.
 
 Action rules:
@@ -169,6 +171,7 @@ ${recent || "(no recent chat)"}
 
 Bot's last message:
 ${lastBotMessage}
+Minutes since the bot's last message: ${input.minutesSinceLastBotMessage ?? "unknown"}
 
 Telegram reply target:
 ${replyContext}
@@ -258,8 +261,9 @@ function parseGroupSocialDecision(text: string): GroupSocialDecision | null {
 		if (!action || !actionValues.has(action)) return null;
 		const confidence =
 			typeof parsed.confidence === "number" &&
-			Number.isFinite(parsed.confidence)
-				? Math.max(0, Math.min(1, parsed.confidence))
+			parsed.confidence >= 0 &&
+			parsed.confidence <= 1
+				? parsed.confidence
 				: 0.5;
 
 		return { addressing, action, confidence };
@@ -336,7 +340,9 @@ export async function classifyGroupSocialIntent(
 		imageAttached: input.imageAttached,
 		recentMessages: formatRecentGroupMessages(input.recentMessages),
 		lastBotMessage: groupMessageExcerpt(input.lastBotMessage ?? ""),
+		minutesSinceLastBotMessage: input.minutesSinceLastBotMessage,
 		replyContext: formatReplyContext(input.replyContext),
+		replyTargetIsBot: input.replyContext?.isBot,
 	});
 	if (decision !== null) return decision;
 
@@ -352,6 +358,11 @@ export async function classifyGroupSocialIntent(
 		const prompt = buildGroupMessageIntentPrompt(input);
 		const text = await runSingleWordClassifier(prompt, 80);
 		const decision = parseGroupSocialDecision(text);
+		if (
+			decision?.addressing === "continuation" &&
+			decision.confidence < GROUP_REPLY_MIN_CONFIDENCE
+		)
+			return null;
 
 		log.debug(
 			`[classifyGroupSocialIntent] ${input.mode}: ${decision?.addressing ?? "unclassified"}`,

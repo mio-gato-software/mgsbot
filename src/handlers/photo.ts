@@ -8,8 +8,8 @@ import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
+	processConversation,
 } from "../conversation.ts";
-import { claimGroupContinuationSlot } from "../group-state.ts";
 import { getMessageImage } from "../image-context.ts";
 import { log } from "../logger.ts";
 import { cleanupFile, downloadImageByFileId } from "../media-handlers.ts";
@@ -25,7 +25,6 @@ import {
 	classifyGroupTurn,
 	detectMentionType,
 	hasEditIntent,
-	processConversationAndTrackGroupContinuation,
 	sanitizeBracketText,
 } from "./routing.ts";
 
@@ -56,9 +55,7 @@ export async function handlePhoto(
 		mentionType === "none" &&
 		decision?.action === "respond" &&
 		decision.addressing === "continuation" &&
-		!ctx.message?.reply_to_message &&
-		ctx.chat !== undefined &&
-		claimGroupContinuationSlot(ctx.chat.id);
+		!ctx.message?.reply_to_message;
 	const source =
 		image.messageId === ctx.message?.message_id
 			? ctx.message
@@ -118,20 +115,15 @@ export async function handlePhoto(
 				content += `\n\n${sanitizeBracketText(userName)}'s message: "${safeCaption}"`;
 			receiving.stop();
 			responding = true;
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				content,
-				userName,
-				{
-					mentionType,
-					groupContinuation,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-					mediaAttachment,
-					imageDescription: description,
-					userImagePath: filePath,
-				},
-			);
+			await processConversation(ctx, content, userName, {
+				mentionType,
+				groupContinuation,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+				mediaAttachment,
+				imageDescription: description,
+				userImagePath: filePath,
+			});
 		} finally {
 			await cleanupFile(filePath);
 		}

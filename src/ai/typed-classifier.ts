@@ -5,6 +5,16 @@ import { resolveClassifierProvider } from "./platform.ts";
 import { evaluateWithTypeSafe } from "./typesafe-classifier.ts";
 
 const probability = z.number().finite().min(0).max(1);
+export const GROUP_REPLY_MIN_CONFIDENCE = 0.6;
+const groupParticipation = z.object({
+	answers: z.object({
+		participation: z.object({
+			type: z.literal("choice"),
+			choice: z.enum(["direct", "continuation", "spontaneous", "silence"]),
+			confidence: probability,
+		}),
+	}),
+});
 const groupResponse = z.object({
 	answers: z.object({
 		addressing: z.object({
@@ -62,7 +72,7 @@ export async function classifyCreativeNovelty(
 }
 
 export const groupExchangeGuidance =
-	"Follow who is speaking to whom across consecutive turns. A speaker can answer the bot’s stance with playful disagreement or teasing, then add a second message to the bot before it responds. These are continuations even without a question or repeated name. A shared topic alone does not identify an addressee; consider intervening speakers and reply targets.";
+	"Follow who is speaking to whom across turns. A question can pick up the bot's answer after a pause or from a different speaker, including by asking for the next inference without naming the bot. Elapsed time is evidence without a fixed cutoff. A speaker can also continue playful disagreement or teasing across consecutive messages. A shared topic alone does not identify an addressee; consider intervening speakers and Telegram reply targets.";
 
 export const groupImageGuidance =
 	"When imageAttached is true, interpret the caption as a conversational turn alongside an image. A caption may address the bot by name in its own sentence and then share a reaction, deliver something promised, or follow up on the last exchange without asking a question. Classify a salutation to the bot as direct and an implicit follow-through to its recent message as continuation. An image posted for the group, even on the same topic, does not by itself address the bot.";
@@ -89,7 +99,6 @@ export async function evaluateTypedQuestions(
 	}
 }
 
-/** Independent typed questions; uncertain or inconsistent results use the legacy router. */
 export async function classifyWithTypedProvider(state: {
 	botName: string;
 	mode: string;
@@ -98,11 +107,44 @@ export async function classifyWithTypedProvider(state: {
 	imageAttached?: boolean;
 	recentMessages: string;
 	lastBotMessage: string;
+	minutesSinceLastBotMessage?: number;
 	replyContext: string;
+	replyTargetIsBot?: boolean;
 }): Promise<GroupSocialDecision | null> {
 	const rules = state.imageAttached
 		? `${socialRules} ${groupImageGuidance}`
 		: socialRules;
+	if (resolveClassifierProvider() === "openai-decisions") {
+		const result = groupParticipation.safeParse(
+			await evaluateWithDecisions(state, {
+				participation: {
+					type: "choice",
+					instructions: `${rules} Choose one way for the bot to participate. A standalone call to the bot, including just its name or a recognizable spelling variant, is direct even if the speaker first asked a question in a separate message. Reserve continuation for an implied follow-up without a new direct call. When replyTargetIsBot is false, the message addresses another participant unless the new text clearly addresses the bot itself.`,
+					criteria: {
+						direct:
+							"The speaker clearly addresses or calls on the bot now, including by calling its name on its own to get its attention.",
+						continuation:
+							"A reply should continue the bot's earlier answer, question or exchange. The latest message meaningfully picks it up and there is no stronger evidence that it is aimed at another person.",
+						spontaneous:
+							"The speaker creates a clear opening for the group generally and the bot could add something useful or natural.",
+						silence:
+							"People are speaking to each other, the bot is only discussed, a reply would intrude, or the invitation is too uncertain.",
+					},
+				},
+			}),
+		);
+		if (!result.success) return null;
+		const { choice, confidence } = result.data.answers.participation;
+		if (choice === "silence" || confidence < GROUP_REPLY_MIN_CONFIDENCE)
+			return { addressing: "ambient", action: "silence", confidence };
+		return {
+			addressing: choice === "spontaneous" ? "ambient" : choice,
+			action: "respond",
+			confidence,
+		};
+	}
+
+	// Jev keeps its independent addressing and action questions.
 	const result = groupResponse.safeParse(
 		await evaluateTypedQuestions(state, {
 			addressing: {
@@ -112,7 +154,7 @@ export async function classifyWithTypedProvider(state: {
 					direct:
 						"The speaker directly addresses, greets, questions or instructs the bot now.",
 					about_bot: "The bot is discussed or quoted, but not addressed.",
-					continuation: "The speaker engages with the bot's recent message.",
+					continuation: "The speaker engages with the bot's earlier message.",
 					ambient:
 						"The speaker talks to other humans or the group without addressing the bot.",
 				},
@@ -134,7 +176,7 @@ export async function classifyWithTypedProvider(state: {
 	const confidence = Math.min(addressing.confidence, action.confidence);
 	// The existing name router treats "direct" as permission to respond.
 	if (
-		confidence < 0.6 ||
+		confidence < GROUP_REPLY_MIN_CONFIDENCE ||
 		(addressing.choice === "direct" && action.choice === "silence")
 	)
 		return null;

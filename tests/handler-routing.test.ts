@@ -1,8 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Bot, Context } from "grammy";
+import * as classifiers from "../src/ai/classifiers.ts";
+import * as conversation from "../src/conversation.ts";
 import { isGroupChat } from "../src/conversation.ts";
+import {
+	canAutoReplyInGroup,
+	registerGroupAutoReply,
+	resetGroupState,
+} from "../src/group-state.ts";
 import {
 	buildGroupResponseOptions,
 	buildPassiveVoiceContent,
@@ -12,8 +20,10 @@ import {
 	detectMentionType,
 	getTelegramReplyContext,
 	isUsableTranscription,
+	registerHandlers,
 	shouldTranscribePassiveGroupVoice,
 } from "../src/handlers.ts";
+import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
 const BOT = { id: 42, username: "mgs_test_bot" };
@@ -261,6 +271,116 @@ describe("group response memory context", () => {
 			groupContinuation: true,
 		});
 	});
+});
+
+test("a late group follow-up can reply during the spontaneous cooldown", async () => {
+	const chatId = -100503;
+	const postedAt = Math.floor(Date.now() / 1000);
+	const previousAnswer = "Los Nubes están a tres partidos de clasificar.";
+	const laterAnswer = "La tabla cambió después de ese mensaje.";
+	const buffer = await loadSensory(chatId);
+	buffer.messages = [
+		{
+			role: "model",
+			content: previousAnswer,
+			timestamp: (postedAt - 58 * 60) * 1000,
+		},
+		{
+			role: "user",
+			name: "Ana",
+			content: "Vi la tabla ayer.",
+			timestamp: (postedAt + 30) * 1000,
+		},
+		{ role: "model", content: laterAnswer, timestamp: (postedAt + 60) * 1000 },
+	];
+	await saveSensory(buffer);
+	registerGroupAutoReply(chatId);
+	const followUp = makeMockContext({
+		chatType: "group",
+		chatId,
+		text: "¿Todavía pueden alcanzar al cuarto?",
+	}).ctx;
+	Object.assign(followUp.message ?? {}, { date: postedAt });
+	const toHuman = makeMockContext({
+		chatType: "group",
+		chatId,
+		text: "¿Todavía se pueden meter?",
+		replyToMessage: {
+			from: { id: 123, first_name: "Ana" },
+			text: "Vi la tabla ayer.",
+		},
+	}).ctx;
+	const classify = spyOn(
+		classifiers,
+		"classifyGroupSocialIntent",
+	).mockResolvedValue({
+		addressing: "continuation",
+		action: "respond",
+		confidence: 0.95,
+	});
+	const process = spyOn(conversation, "processConversation").mockResolvedValue(
+		true,
+	);
+	const observe = spyOn(
+		conversation,
+		"observeConversationTurn",
+	).mockResolvedValue(undefined);
+	const handlers = new Map<string, (ctx: Context) => Promise<void>>();
+	registerHandlers({
+		token: "test-token",
+		use() {},
+		command() {},
+		callbackQuery() {},
+		on(filter: string, handler: (ctx: Context) => Promise<void>) {
+			handlers.set(filter, handler);
+		},
+	} as unknown as Bot);
+	const handleText = handlers.get("message");
+	try {
+		if (!handleText) throw new Error("Missing text handler");
+		await handleText(followUp);
+		expect(classify.mock.calls[0]?.[0]).toMatchObject({
+			lastBotMessage: previousAnswer,
+			minutesSinceLastBotMessage: 58,
+		});
+		expect(
+			classify.mock.calls[0]?.[0].recentMessages.map((turn) => turn.content),
+		).toEqual([previousAnswer, "Vi la tabla ayer."]);
+		expect(process.mock.calls[0]?.[3]).toMatchObject({
+			groupContinuation: true,
+			groupAutoReply: false,
+			userTurnAlreadyRecorded: true,
+		});
+		await handleText(toHuman);
+		expect(classify.mock.calls[1]?.[0].replyContext?.isBot).toBe(false);
+		classify.mockResolvedValueOnce({
+			addressing: "ambient",
+			action: "respond",
+			confidence: 0.95,
+		});
+		await handleText(followUp);
+		classify.mockResolvedValueOnce({
+			addressing: "ambient",
+			action: "silence",
+			confidence: 0.52,
+		});
+		await handleText(followUp);
+		const { ctx: noEarlierBotTurn } = makeMockContext({
+			chatType: "group",
+			chatId: -100504,
+			text: "¿Y qué tal el otro?",
+		});
+		await handleText(noEarlierBotTurn);
+		expect(classify.mock.calls[4]?.[0].lastBotMessage).toBeUndefined();
+		expect(canAutoReplyInGroup(chatId)).toBe(false);
+		expect(process).toHaveBeenCalledTimes(1);
+		expect(observe).toHaveBeenCalledTimes(5);
+	} finally {
+		classify.mockRestore();
+		process.mockRestore();
+		observe.mockRestore();
+		resetGroupState();
+	}
 });
 
 describe("group message helpers", () => {
