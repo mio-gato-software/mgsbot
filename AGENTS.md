@@ -73,7 +73,7 @@ src/
                                text catch-all, YouTube/public-link handling
   handlers/                  ← voice.ts (voice/audio), photo.ts (images), document.ts (PDF/.txt),
                                routing.ts (shared group mentions/continuations/reply context)
-  group-state.ts             ← In-memory group rate limits: spontaneous-reply cooldowns, continuation windows
+  group-state.ts             ← In-memory cooldowns for spontaneous group replies
   web-content.ts             ← Public URL reading: optional Browserbase Fetch when BROWSERBASE_API_KEY is set,
                                direct-reader fallback, public-address/redirect validation, bounded extraction
   browser-reader.ts          ← Optional local/Browserbase CDP sessions for JavaScript-rendered public page text;
@@ -304,11 +304,11 @@ Three setup paths:
 1. Security middleware checks `ALLOWED_GROUP_ID` and `OWNER_USER_ID`
 2. If not configured, enter interactive setup flow
 3. Load sensory buffer for the chat; register/update user identity
-4. In groups: detect mention type (reply/tag/name/none). Text generally responds when directly addressed, but the group router may allow natural continuations/spontaneous replies.
+4. In groups: recognize Telegram replies and tags. For other conversational turns, the group classifier uses the recent exchange, the time of the bot's last message, and the reply target. A clear continuation can resume after a pause. Spontaneous replies have their own cooldown.
 5. Assemble prompt via the section pipeline (`src/prompt/`): bot identity/personality + relevant semantic facts + relevant episodes + relationship memory + sensory messages + activity/time context
 6. Call the chat provider through the shared lookup flow. If it requests `WEB_SEARCH`, `WEB_READ` or `WEATHER_LOOKUP`, validate and execute up to eight chained lookup batches, send only the first notice, and retain transient evidence for subsequent decisions and the final answer. Chat turns have a four-minute loop deadline and a 32,000-character temporary-context ceiling; scheduled research allows twelve batches, six minutes and 64,000 characters without notices. Both reserve 30 seconds for the final answer and limit batches to 45 seconds; parent deadlines can shorten execution. Duplicates, malformed/private parameters and exhausted budgets close further lookups. Deliver with Markdown/plain-text fallback; only a successfully delivered bot reply is saved to the exchange.
 7. Special response markers: `[SILENCE]` (no response), `[REACT:emoji]` (emoji reaction), `[IMAGE: prompt]` (new external subject in full-access mode), `[IMAGE_SELF: prompt]` (new scene using the configured character identity), `[IMAGE_EDIT: prompt]` (edit an available user image), `[TTS]text[/TTS]` (voice reply via TTS provider). A recent user image is context and never replaces the character reference for a self image.
-8. Voice messages in DMs or direct group mentions are transcribed and processed normally. Passive group voice notes are transcribed only when `ENABLE_GROUP_VOICE_CONTEXT` is not `false` and duration is within `GROUP_PASSIVE_VOICE_MAX_SECONDS`; transcripts stored in sensory memory are capped by `GROUP_PASSIVE_VOICE_TRANSCRIPT_MAX_CHARS`. The bot only routes passive group voice for a response when the transcript addresses the bot by name or continues an open bot conversation.
+8. Voice messages in DMs or direct group mentions are transcribed and processed normally. Passive group voice notes are transcribed only when `ENABLE_GROUP_VOICE_CONTEXT` is not `false` and duration is within `GROUP_PASSIVE_VOICE_MAX_SECONDS`; transcripts stored in sensory memory are capped by `GROUP_PASSIVE_VOICE_TRANSCRIPT_MAX_CHARS`. A transcribed group voice note can receive a reply when the classifier identifies the bot as the addressee or sees a clear continuation of an earlier exchange in context.
 9. When receiving a voice message, the bot may respond with a voice note via `[TTS]` behavior and voice prompt guidance; it is not required to respond with voice every time.
 10. Periodically: background memory evaluation (semantic facts + personality signals + follow-up detection)
 
@@ -331,7 +331,7 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 - `GOOGLE_API_KEY`: Optional if OpenAI is set. Still required for Gemini chat/support and YouTube analysis.
 - `GEMINI_MODEL`: Gemini chat model (default: `gemini-3.6-flash`)
 - `BACKGROUND_MODEL`: Pinned model for background memory work — fact extraction, narrative updates, janitor (defaults to `gpt-6-luna` or `gemini-3.6-flash` from `BACKGROUND_PROVIDER`)
-- `CLASSIFIER_PROVIDER` defaults to OpenAI Decision API (`openai-decisions`, `gpt-6-luna`) with `OPENAI_API_KEY`. Use `typesafe` to select Jev or `openai`, `gemini`, or `fal` to select a text classifier. Set `openai-decisions` or remove the selector when migrating an explicit Jev configuration. Unavailable, invalid, or uncertain typed results use the existing text classifier (`AI_PLATFORM`, `CLASSIFIER_MODEL`) or the task-specific model fallback.
+- `CLASSIFIER_PROVIDER` defaults to OpenAI Decision API (`openai-decisions`, `gpt-6-luna`) with `OPENAI_API_KEY`. Use `typesafe` to select Jev or `openai`, `gemini`, or `fal` to select a text classifier. Set `openai-decisions` or remove the selector when migrating an explicit Jev configuration. Unavailable or invalid typed results use the existing text classifier (`AI_PLATFORM`, `CLASSIFIER_MODEL`) or the task-specific model fallback. A valid low-confidence Decisions result keeps a group turn silent. Other classifiers can use their configured fallbacks when uncertain.
 - `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` provide optional credentials and a model override for `CLASSIFIER_PROVIDER=typesafe` (default `jev-1.13.0`).
 - `OPENROUTER_API_KEY` / `OPENROUTER_MODEL`: Required if using OpenRouter (default model: `anthropic/claude-3.5-sonnet`)
 - `OPENROUTER_HTTP_REFERER` / `OPENROUTER_TITLE`: Optional attribution headers for OpenRouter requests

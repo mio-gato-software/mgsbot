@@ -472,16 +472,13 @@ function noTextFallback(): never {
 }
 
 test.each(["default", "openai-decisions"] as const)(
-	"Decisions with CLASSIFIER_PROVIDER=%s sends named choices and photo context in one request",
+	"Decisions with CLASSIFIER_PROVIDER=%s sends one participation choice with photo context",
 	async (provider) => {
 		if (provider === "default") delete process.env.CLASSIFIER_PROVIDER;
 		else process.env.CLASSIFIER_PROVIDER = provider;
 		const currentMessage = "DemoBot. Te traje el dibujo que te debía.";
 		mockFetch(noTextFallback, () => ({
-			answers: [
-				decisionChoice("addressing", "direct", 0.97),
-				decisionChoice("action", "respond", 0.9),
-			],
+			answers: [decisionChoice("participation", "direct", 0.9)],
 		}));
 
 		expect(
@@ -510,7 +507,7 @@ test.each(["default", "openai-decisions"] as const)(
 			],
 			questions: [
 				expect.objectContaining({
-					name: "addressing",
+					name: "participation",
 					type: "choice",
 					instructions: expect.stringContaining(
 						"address the bot by name in its own sentence",
@@ -519,7 +516,6 @@ test.each(["default", "openai-decisions"] as const)(
 						expect.objectContaining({ value: "direct" }),
 					]),
 				}),
-				expect.objectContaining({ name: "action", type: "choice" }),
 			],
 		});
 		expect(options).toMatchObject({
@@ -527,6 +523,62 @@ test.each(["default", "openai-decisions"] as const)(
 			maxRetries: 0,
 		});
 		expect(fetchSpy).not.toHaveBeenCalled();
+		expect(legacySpy).not.toHaveBeenCalled();
+	},
+);
+
+test.each([
+	["continuation", 0.93, "continuation", "respond"],
+	["continuation", 0.52, "ambient", "silence"],
+	["spontaneous", 0.83, "ambient", "respond"],
+	["silence", 0.91, "ambient", "silence"],
+] as const)(
+	"Decisions maps %s at confidence %s to %s and %s",
+	async (choice, confidence, addressing, action) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(noTextFallback, () => ({
+			answers: [decisionChoice("participation", choice, confidence)],
+		}));
+		const currentMessage = "¿Todavía pueden remontar?";
+		const earlierAnswer = "Están a tres juegos del cuarto puesto.";
+		expect(
+			await classifyGroupSocialIntent({
+				...input,
+				mode: "message",
+				currentMessage,
+				lastBotMessage: earlierAnswer,
+				minutesSinceLastBotMessage: 58,
+				recentMessages: [
+					{
+						role: "user",
+						name: "Bruno",
+						content: "Vi la tabla.",
+						timestamp: 0,
+					},
+				],
+				replyContext: {
+					speaker: "Bruno",
+					message: "Vi la tabla.",
+					isBot: false,
+				},
+			}),
+		).toEqual({ addressing, action, confidence });
+		const [request] = decisionsSpy?.mock.calls[0] ?? [];
+		expect(request?.input[0]).toMatchObject({
+			content: [
+				{
+					type: "input_json",
+					data: {
+						currentMessage,
+						lastBotMessage: earlierAnswer,
+						minutesSinceLastBotMessage: 58,
+						recentMessages: "Bruno: Vi la tabla.",
+						replyContext: "Bruno: Vi la tabla.",
+						replyTargetIsBot: false,
+					},
+				},
+			],
+		});
 		expect(legacySpy).not.toHaveBeenCalled();
 	},
 );
@@ -592,15 +644,20 @@ test("Decisions compares novelty from the actual image brief and keeps uncertain
 });
 
 test.each([
-	["refusal", { name: "addressing", type: "refusal" }],
-	["unknown label", decisionChoice("addressing", "invented")],
-	["duplicate answer", decisionChoice("action", "respond")],
-	["invalid confidence", decisionChoice("addressing", "direct", 2)],
-	["low confidence", decisionChoice("addressing", "direct", 0.4)],
+	["refusal", [{ name: "participation", type: "refusal" }]],
+	["unknown label", [decisionChoice("participation", "invented")]],
+	[
+		"extra answer",
+		[
+			decisionChoice("participation", "direct"),
+			decisionChoice("participation", "silence"),
+		],
+	],
+	["invalid confidence", [decisionChoice("participation", "direct", 2)]],
 	["unavailable", undefined],
 ] as const)(
 	"Decisions %s falls back to the configured legacy model without contacting Jev",
-	async (_scenario, addressing) => {
+	async (_scenario, answers) => {
 		delete process.env.CLASSIFIER_PROVIDER;
 		mockFetch(
 			async (url, init) => {
@@ -611,8 +668,8 @@ test.each([
 				);
 			},
 			() => {
-				if (!addressing) throw new Error("Decision service unavailable");
-				return { answers: [addressing, decisionChoice("action", "respond")] };
+				if (!answers) throw new Error("Decision service unavailable");
+				return { answers };
 			},
 		);
 		expect(await classifyGroupSocialIntent(input)).toEqual({
@@ -623,6 +680,35 @@ test.each([
 		expect(decisionsSpy).toHaveBeenCalledTimes(1);
 		expect(legacySpy).toHaveBeenCalledTimes(1);
 		expect(fetchSpy).not.toHaveBeenCalled();
+	},
+);
+
+test.each([0.5, 95])(
+	"a legacy follow-up at confidence %s is silent when Decisions is unavailable",
+	async (confidence) => {
+		delete process.env.CLASSIFIER_PROVIDER;
+		mockFetch(
+			async () =>
+				legacyResponse(
+					JSON.stringify({
+						addressing: "continuation",
+						action: "respond",
+						confidence,
+					}),
+				),
+			() => {
+				throw new Error("Decision service unavailable");
+			},
+		);
+		expect(
+			await classifyGroupSocialIntent({
+				...input,
+				mode: "message",
+				currentMessage: "¿Y todavía pueden remontar?",
+				lastBotMessage: "Están a tres juegos del cuarto puesto.",
+				minutesSinceLastBotMessage: 58,
+			}),
+		).toBeNull();
 	},
 );
 

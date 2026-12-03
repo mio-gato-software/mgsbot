@@ -17,11 +17,11 @@ import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
+	processConversation,
 } from "./conversation.ts";
 import {
 	canAutoReplyInGroup,
 	canEvaluateSpontaneousReplyInGroup,
-	claimGroupContinuationSlot,
 	registerGroupAutoReply,
 	registerSpontaneousReplyEvaluation,
 } from "./group-state.ts";
@@ -36,7 +36,6 @@ import {
 	classifyGroupTurn,
 	detectMentionType,
 	getTelegramReplyContext,
-	processConversationAndTrackGroupContinuation,
 	sanitizeBracketText,
 } from "./handlers/routing.ts";
 import { registerVoiceHandlers } from "./handlers/voice.ts";
@@ -194,12 +193,11 @@ export function registerHandlers(bot: Bot): void {
 			(extractYouTubeUrl(ctx) !== null || extractPublicWebUrl(ctx) !== null) &&
 			(await isDeferredWebRequest(text))
 		) {
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				replyAwareText,
-				userName,
-				{ mentionType, botOff: isBotOff(), isSleepingHour: isSleepingHour() },
-			);
+			await processConversation(ctx, replyAwareText, userName, {
+				mentionType,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+			});
 			return;
 		}
 		const extractedYouTube = extractYouTubeUrl(ctx);
@@ -216,16 +214,11 @@ export function registerHandlers(bot: Bot): void {
 			const content = yt.remainingText
 				? `[YouTube video from ${userName}, message: "${yt.remainingText}"]: ${analysis}`
 				: `[YouTube video from ${userName}]: ${analysis}`;
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				content,
-				userName,
-				{
-					mentionType,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-				},
-			);
+			await processConversation(ctx, content, userName, {
+				mentionType,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+			});
 			return;
 		}
 
@@ -252,16 +245,11 @@ export function registerHandlers(bot: Bot): void {
 					: []),
 			].join("\n\n");
 
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				content,
-				userName,
-				{
-					mentionType,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-				},
-			);
+			await processConversation(ctx, content, userName, {
+				mentionType,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+			});
 			return;
 		}
 
@@ -338,16 +326,11 @@ export function registerHandlers(bot: Bot): void {
 						? `[Audio from ${audioSender}, transcription requested by ${safeName}]: ${transcription}\n\n${safeName}'s message: "${text}"`
 						: `[Audio from ${audioSender}, transcription requested by ${safeName}]: ${transcription}`;
 
-					await processConversationAndTrackGroupContinuation(
-						ctx,
-						content,
-						userName,
-						{
-							mentionType,
-							botOff: isBotOff(),
-							isSleepingHour: isSleepingHour(),
-						},
-					);
+					await processConversation(ctx, content, userName, {
+						mentionType,
+						botOff: isBotOff(),
+						isSleepingHour: isSleepingHour(),
+					});
 				} catch (error) {
 					if (isTimeoutError(error)) throw error;
 					log.error("[reply-to-audio handler] Error:", error);
@@ -373,11 +356,9 @@ export function registerHandlers(bot: Bot): void {
 			if (replyContext && !replyContext.isBot) return;
 			if (groupDecision?.action !== "respond") return;
 
-			const canContinue =
-				groupDecision.addressing === "continuation" &&
-				claimGroupContinuationSlot(ctx.chat.id);
+			const canContinue = groupDecision.addressing === "continuation";
 			const canStartSpontaneously =
-				groupDecision.addressing !== "continuation" &&
+				!canContinue &&
 				canAutoReplyInGroup(ctx.chat.id) &&
 				canEvaluateSpontaneousReplyInGroup(ctx.chat.id);
 
@@ -388,48 +369,33 @@ export function registerHandlers(bot: Bot): void {
 					registerSpontaneousReplyEvaluation(ctx.chat.id);
 					registerGroupAutoReply(ctx.chat.id);
 				}
-				await processConversationAndTrackGroupContinuation(
-					ctx,
-					replyAwareText,
-					userName,
-					{
-						mentionType,
-						botOff,
-						isSleepingHour: sleeping,
-						...buildGroupResponseOptions({
-							groupAutoReply: canStartSpontaneously,
-							groupContinuation: canContinue,
-						}),
-					},
-				);
+				await processConversation(ctx, replyAwareText, userName, {
+					mentionType,
+					botOff,
+					isSleepingHour: sleeping,
+					...buildGroupResponseOptions({
+						groupAutoReply: canStartSpontaneously,
+						groupContinuation: canContinue,
+					}),
+				});
 			}
 			return;
 		}
 
 		// Reply-to-text: include quoted message content for context
 		if (replyContext) {
-			await processConversationAndTrackGroupContinuation(
-				ctx,
-				replyAwareText,
-				userName,
-				{
-					mentionType,
-					botOff: isBotOff(),
-					isSleepingHour: isSleepingHour(),
-				},
-			);
-			return;
-		}
-
-		await processConversationAndTrackGroupContinuation(
-			ctx,
-			replyAwareText,
-			userName,
-			{
+			await processConversation(ctx, replyAwareText, userName, {
 				mentionType,
 				botOff: isBotOff(),
 				isSleepingHour: isSleepingHour(),
-			},
-		);
+			});
+			return;
+		}
+
+		await processConversation(ctx, replyAwareText, userName, {
+			mentionType,
+			botOff: isBotOff(),
+			isSleepingHour: isSleepingHour(),
+		});
 	});
 }

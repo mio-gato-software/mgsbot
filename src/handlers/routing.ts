@@ -8,8 +8,7 @@ import {
 	classifyGroupSocialIntent,
 } from "../ai/classifiers.ts";
 import { getBotName } from "../config.ts";
-import { isGroupChat, processConversation } from "../conversation.ts";
-import { openGroupContinuationWindow } from "../group-state.ts";
+import { isGroupChat } from "../conversation.ts";
 import { loadSensory } from "../memory/index.ts";
 import type { MentionType } from "../types.ts";
 
@@ -208,18 +207,6 @@ export function buildUntranscribedVoiceContent(
 	return `[Voice message from ${userName}${formatVoiceDuration(duration)}, not transcribed because it exceeds the passive group limit of ${GROUP_PASSIVE_VOICE_MAX_SECONDS}s]`;
 }
 
-export async function processConversationAndTrackGroupContinuation(
-	...args: Parameters<typeof processConversation>
-): Promise<boolean> {
-	const [ctx] = args;
-	const didRespond = await processConversation(...args);
-	const chatId = ctx.chat?.id;
-	if (didRespond && chatId && isGroupChat(ctx)) {
-		openGroupContinuationWindow(chatId);
-	}
-	return didRespond;
-}
-
 export async function classifyGroupTurn(
 	ctx: Context,
 	text: string,
@@ -229,20 +216,37 @@ export async function classifyGroupTurn(
 	const chatId = ctx.chat?.id;
 	if (!chatId || !text.trim()) return null;
 	const buffer = await loadSensory(chatId);
-	return classifyGroupSocialIntent({
+	const messageDate = ctx.message?.date;
+	// Earlier user updates are serialized per chat and stamped when processed.
+	// Bot messages delivered after this update was sent cannot be its context.
+	const recentMessages = messageDate
+		? buffer.messages.filter(
+				(turn) =>
+					turn.role !== "model" ||
+					Math.floor(turn.timestamp / 1000) <= messageDate,
+			)
+		: buffer.messages;
+	const lastBotMessage = recentMessages.findLast(
+		(message) => message.role === "model",
+	);
+	const messageAt = messageDate ? messageDate * 1000 : Date.now();
+	const decision = await classifyGroupSocialIntent({
 		mode: "message",
 		botName: getBotName(),
 		currentSpeaker: userName,
 		currentMessage: text,
 		imageAttached,
-		recentMessages: buffer.messages,
-		lastBotMessage: buffer.messages.findLast(
-			(message) => message.role === "model",
-		)?.content,
+		recentMessages,
+		lastBotMessage: lastBotMessage?.content,
+		minutesSinceLastBotMessage: lastBotMessage
+			? Math.max(0, Math.round((messageAt - lastBotMessage.timestamp) / 60_000))
+			: undefined,
 		replyContext: toClassifierReplyContext(
 			getTelegramReplyContext(ctx, ctx.me.id),
 		),
 	});
+	if (decision?.addressing === "continuation" && !lastBotMessage) return null;
+	return decision;
 }
 
 export async function resolveMediaMention(

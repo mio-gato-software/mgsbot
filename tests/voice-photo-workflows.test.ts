@@ -8,10 +8,7 @@ import * as state from "../src/bot-state.ts";
 import { type BotConfig, loadConfig, saveConfig } from "../src/config.ts";
 import * as conversation from "../src/conversation.ts";
 import * as weather from "../src/daily-weather.ts";
-import {
-	openGroupContinuationWindow,
-	resetGroupState,
-} from "../src/group-state.ts";
+import { resetGroupState } from "../src/group-state.ts";
 import { handlePhoto } from "../src/handlers/photo.ts";
 import { registerVoiceHandlers } from "../src/handlers/voice.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
@@ -251,24 +248,30 @@ test("mentioning the bot in a transcript can remain an observation", async () =>
 	expect(spies.replies).toHaveLength(0);
 	expect(await messages(ctx)).toHaveLength(1);
 });
-test("voice continuation uses the last bot turn and records the user only once", async () => {
+test("delayed voice continuation uses the last bot turn and records the user only once", async () => {
 	const { ctx, spies } = context({
 		chatType: "supergroup",
 		voice: { file_id: "voice", duration: 20 },
 	});
 	const buffer = await loadSensory(ctx.chat?.id ?? 0);
 	buffer.messages = [
-		{ role: "model", content: "Tell me more", timestamp: Date.now() - 1000 },
+		{
+			role: "model",
+			content: "Tell me more",
+			timestamp: Date.now() - 58 * 60_000,
+		},
 	];
 	await saveSensory(buffer);
-	openGroupContinuationWindow(buffer.chatId);
 	social.mockResolvedValue({
 		addressing: "continuation",
 		action: "respond",
 		confidence: 1,
 	});
 	await voiceHandler()(ctx);
-	expect(social.mock.calls[0]?.[0].lastBotMessage).toBe("Tell me more");
+	expect(social.mock.calls[0]?.[0]).toMatchObject({
+		lastBotMessage: "Tell me more",
+		minutesSinceLastBotMessage: 58,
+	});
 	expect(spies.replies).toHaveLength(1);
 	expect((await messages(ctx)).filter((m) => m.role === "user")).toHaveLength(
 		1,
@@ -283,7 +286,15 @@ test("voice replying to someone else never claims the bot continuation", async (
 			text: "My question",
 		},
 	});
-	openGroupContinuationWindow(ctx.chat?.id ?? 0);
+	const buffer = await loadSensory(ctx.chat?.id ?? 0);
+	buffer.messages = [
+		{
+			role: "model",
+			content: "Tell me more",
+			timestamp: Date.now() - 58 * 60_000,
+		},
+	];
+	await saveSensory(buffer);
 	social.mockResolvedValue({
 		addressing: "continuation",
 		action: "respond",
@@ -292,7 +303,7 @@ test("voice replying to someone else never claims the bot continuation", async (
 	await voiceHandler()(ctx);
 	expect(social.mock.calls[0]?.[0].replyContext?.isBot).toBe(false);
 	expect(spies.replies).toHaveLength(0);
-	expect((await messages(ctx))[0]?.content).toContain("Replying to Luis");
+	expect((await messages(ctx)).at(-1)?.content).toContain("Replying to Luis");
 });
 test("failed passive transcription is observed without invoking classifiers", async () => {
 	transcript = "[transcription failed]";
@@ -311,7 +322,6 @@ test("the model can leave an emoji-only transcript silent", async () => {
 		chatType: "supergroup",
 		voice: { file_id: "voice", duration: 20 },
 	});
-	openGroupContinuationWindow(ctx.chat?.id ?? 0);
 	await voiceHandler()(ctx);
 	expect(social.mock.calls[0]?.[0].currentMessage).toBe("🙂");
 	expect(spies.replies).toHaveLength(0);
@@ -322,7 +332,6 @@ test("passive transcript memory is bounded while the classifier sees the full te
 		chatType: "supergroup",
 		voice: { file_id: "voice", duration: 20 },
 	});
-	openGroupContinuationWindow(ctx.chat?.id ?? 0);
 	await voiceHandler()(ctx);
 	expect((await messages(ctx))[0]?.content).toContain("[truncated]");
 	expect((await messages(ctx))[0]?.content.length).toBeLessThan(1300);
@@ -453,30 +462,34 @@ test("passive group photos avoid downloads and preserve the caption", async () =
 	expect((await messages(ctx))[0]?.content).toContain("Read this chart");
 });
 test.each([
-	["Mia. Aquí tienes el dibujo que te prometí.", "direct", false, true],
-	["Aquí está lo que te debía por la apuesta.", "continuation", true, true],
-	["Al final sí te hice la caricatura.", "continuation", true, true],
-	["Aquí está lo que te debía por la apuesta.", "continuation", false, false],
-	["Les comparto el dibujo del equipo.", "ambient", true, false],
+	["Mia. Aquí tienes el dibujo que te prometí.", "direct", undefined, true],
+	["Aquí está lo que te debía por la apuesta.", "continuation", 58, true],
+	["Al final sí te hice la caricatura.", "continuation", 90, true],
+	["Les comparto el dibujo del equipo.", "ambient", 58, false],
 ] as const)(
-	"group photo caption %s routes as %s with an open window of %s",
-	async (caption, addressing, windowOpen, shouldReply) => {
+	"group photo caption %s routes as %s after %s minutes",
+	async (caption, addressing, minutesSinceLastBotMessage, shouldReply) => {
 		social.mockResolvedValue({ addressing, action: "respond", confidence: 1 });
 		const { ctx, spies } = photo({ chatType: "supergroup", caption });
 		const previousTurn = "Acepto el trato. Luego me enseñas el dibujo.";
-		if (windowOpen) {
+		if (minutesSinceLastBotMessage !== undefined) {
 			const buffer = await loadSensory(ctx.chat?.id ?? 0);
 			buffer.messages = [
-				{ role: "model", content: previousTurn, timestamp: Date.now() - 1000 },
+				{
+					role: "model",
+					content: previousTurn,
+					timestamp: Date.now() - minutesSinceLastBotMessage * 60_000,
+				},
 			];
 			await saveSensory(buffer);
-			openGroupContinuationWindow(buffer.chatId);
 		}
 		await handlePhoto(ctx, "test-token");
 		expect(social.mock.calls[0]?.[0]).toMatchObject({
 			currentMessage: caption,
 			imageAttached: true,
-			lastBotMessage: windowOpen ? previousTurn : undefined,
+			lastBotMessage:
+				minutesSinceLastBotMessage === undefined ? undefined : previousTurn,
+			minutesSinceLastBotMessage,
 		});
 		expect(downloads).toBe(shouldReply ? 1 : 0);
 		expect(spies.replies).toHaveLength(shouldReply ? 1 : 0);
@@ -486,7 +499,9 @@ test.each([
 		expect(userTurns).toHaveLength(1);
 		expect(userTurns[0]?.userText).toBe(caption);
 		if (shouldReply && addressing === "continuation") {
-			expect(generate.mock.calls[0]?.[0]).toContain("continuing the exchange");
+			expect(generate.mock.calls[0]?.[0]).toContain(
+				"continuing an earlier exchange",
+			);
 		}
 	},
 );
@@ -502,7 +517,15 @@ test("a photo caption continuing a reply to another member is passive", async ()
 		caption: "Vine a cumplir mi promesa",
 		replyToMessage: { from: { id: 77 }, text: "A ver tu dibujo" },
 	});
-	if (ctx.chat) openGroupContinuationWindow(ctx.chat.id);
+	const buffer = await loadSensory(ctx.chat?.id ?? 0);
+	buffer.messages = [
+		{
+			role: "model",
+			content: "Me enseñas el dibujo luego.",
+			timestamp: Date.now() - 58 * 60_000,
+		},
+	];
+	await saveSensory(buffer);
 	await handlePhoto(ctx, "test-token");
 	expect(downloads).toBe(0);
 	expect(spies.replies).toHaveLength(0);

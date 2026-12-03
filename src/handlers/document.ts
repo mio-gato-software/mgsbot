@@ -7,6 +7,7 @@ import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
+	processConversation,
 } from "../conversation.ts";
 import { imageDocumentMimeType } from "../image-context.ts";
 import { log } from "../logger.ts";
@@ -21,11 +22,7 @@ import { isSimpleAssistantMode } from "../prompt/modes.ts";
 import type { MentionType } from "../types.ts";
 import { isDev } from "../utils.ts";
 import { handlePhoto } from "./photo.ts";
-import {
-	processConversationAndTrackGroupContinuation,
-	resolveMediaMention,
-	sanitizeBracketText,
-} from "./routing.ts";
+import { resolveMediaMention, sanitizeBracketText } from "./routing.ts";
 
 export interface TelegramDocument {
 	file_id: string;
@@ -173,7 +170,7 @@ export async function handleDocument(
 			: `${marker}\n\n${attachmentContent}`;
 
 		receiving.stop();
-		await processConversationAndTrackGroupContinuation(ctx, content, userName, {
+		await processConversation(ctx, content, userName, {
 			mentionType,
 			botOff: isBotOff(),
 			isSleepingHour: isSleepingHour(),

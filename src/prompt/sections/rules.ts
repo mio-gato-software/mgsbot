@@ -49,7 +49,7 @@ export const rulesGroup: PromptSection = {
 		const customRules = ctx.botRules ?? {};
 		if (ctx.groupContinuation) {
 			return bulletList("Group Behavior", [
-				"You recently spoke in this group. The latest speaker is continuing the exchange with you, possibly across several consecutive messages.",
+				"The latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages.",
 				"Answer the substance or play along briefly with a challenge, joke or disagreement. A reaction is enough for a simple acknowledgment.",
 				"Keep it brief and conversational.",
 				"Do not use `[QUOTE_REPLY]` for casual continuation unless the latest message would be unclear without a Telegram quote.",
