@@ -322,9 +322,10 @@ export function registerHandlers(bot: Bot): void {
 					);
 
 					const safeName = sanitizeBracketText(userName);
+					const audioContext = `[Audio from ${audioSender}, referenced by ${safeName}]: ${transcription}`;
 					const content = text
-						? `[Audio from ${audioSender}, transcription requested by ${safeName}]: ${transcription}\n\n${safeName}'s message: "${text}"`
-						: `[Audio from ${audioSender}, transcription requested by ${safeName}]: ${transcription}`;
+						? `${audioContext}\n\n${safeName}'s message: "${text}"`
+						: audioContext;
 
 					await processConversation(ctx, content, userName, {
 						mentionType,

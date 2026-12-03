@@ -583,6 +583,29 @@ test.each([
 	},
 );
 
+test.each([
+	{ status: "incomplete", output_text: '{"direct":true}' },
+	{ status: "completed", output_text: '{"direct":"true"}' },
+])(
+	"an invalid direct-address confirmation stays silent (%s)",
+	async (response) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(
+			async () => Response.json(response),
+			() => ({
+				answers: [decisionChoice("participation", "direct", 0.32)],
+			}),
+		);
+		expect(await classifyGroupSocialIntent(input)).toEqual({
+			addressing: "ambient",
+			action: "silence",
+			confidence: 0.32,
+		});
+		expect(decisionsSpy).toHaveBeenCalledTimes(1);
+		expect(legacySpy).toHaveBeenCalledTimes(1);
+	},
+);
+
 test.each([0.02, 0.98])(
 	"Decisions predicate probability %s resolves image edits and overlapping photo requests",
 	async (probability) => {

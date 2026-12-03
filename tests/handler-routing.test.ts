@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Bot, Context } from "grammy";
 import * as classifiers from "../src/ai/classifiers.ts";
+import { getOpenAIClient } from "../src/ai/openai-client.ts";
+import * as config from "../src/config.ts";
 import * as conversation from "../src/conversation.ts";
 import { isGroupChat } from "../src/conversation.ts";
 import {
@@ -23,10 +25,27 @@ import {
 	registerHandlers,
 	shouldTranscribePassiveGroupVoice,
 } from "../src/handlers.ts";
+import * as media from "../src/media-handlers.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
 const BOT = { id: 42, username: "mgs_test_bot" };
+
+function groupTextHandler() {
+	const handlers = new Map<string, (ctx: Context) => Promise<void>>();
+	registerHandlers({
+		token: "test-token",
+		use() {},
+		command() {},
+		callbackQuery() {},
+		on(filter: string, handler: (ctx: Context) => Promise<void>) {
+			handlers.set(filter, handler);
+		},
+	} as unknown as Bot);
+	const handleText = handlers.get("message");
+	if (!handleText) throw new Error("Missing text handler");
+	return handleText;
+}
 
 describe("isGroupChat (DM vs group gating)", () => {
 	test("private chats are not groups", () => {
@@ -325,19 +344,8 @@ test("a late group follow-up can reply during the spontaneous cooldown", async (
 		conversation,
 		"observeConversationTurn",
 	).mockResolvedValue(undefined);
-	const handlers = new Map<string, (ctx: Context) => Promise<void>>();
-	registerHandlers({
-		token: "test-token",
-		use() {},
-		command() {},
-		callbackQuery() {},
-		on(filter: string, handler: (ctx: Context) => Promise<void>) {
-			handlers.set(filter, handler);
-		},
-	} as unknown as Bot);
-	const handleText = handlers.get("message");
+	const handleText = groupTextHandler();
 	try {
-		if (!handleText) throw new Error("Missing text handler");
 		await handleText(followUp);
 		expect(classify.mock.calls[0]?.[0]).toMatchObject({
 			lastBotMessage: previousAnswer,
@@ -382,6 +390,129 @@ test("a late group follow-up can reply during the spontaneous cooldown", async (
 		resetGroupState();
 	}
 });
+
+test.each([
+	{
+		label: "presence check after unrelated chat",
+		text: "Nora. ¿Estás?",
+		reply: "none",
+		choice: "direct",
+		confidence: 0.32,
+		direct: true,
+	},
+	{
+		label: "name as a call on the sender's own voice note",
+		text: "Nora",
+		reply: "own",
+		choice: "silence",
+		confidence: 0.74,
+		direct: true,
+	},
+	{
+		label: "name while answering someone else's voice note",
+		text: "Nora",
+		reply: "other",
+		choice: "direct",
+		confidence: 0.35,
+		direct: false,
+	},
+] as const)(
+	"group routing handles $label",
+	async ({ text, reply, choice, confidence, direct }) => {
+		const previousProvider = process.env.CLASSIFIER_PROVIDER;
+		const previousKey = process.env.OPENAI_API_KEY;
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		process.env.OPENAI_API_KEY = "test-openai-key";
+		const speaker = { id: 345, first_name: "Ana" };
+		const { ctx, spies } = makeMockContext({
+			chatType: "group",
+			chatId: -100508,
+			from: speaker,
+			text,
+			replyToMessage:
+				reply === "none"
+					? undefined
+					: {
+							message_id: 42,
+							from: reply === "own" ? speaker : { id: 678, first_name: "Luis" },
+							voice: { file_id: "voice-note", duration: 10 },
+						},
+		});
+		const buffer = await loadSensory(-100508);
+		buffer.messages = [
+			{
+				role: "user",
+				name: "Luis",
+				content: "¿Alguien conoce un editor de PDF?",
+				timestamp: Date.now() - 60_000,
+			},
+		];
+		await saveSensory(buffer);
+		const botName = spyOn(config, "getBotName").mockReturnValue("Nora");
+		const client = getOpenAIClient();
+		const decisions = spyOn(client.decisions, "create").mockResolvedValue({
+			status: "completed",
+			answers: [{ name: "participation", type: "choice", choice, confidence }],
+		} as unknown as Awaited<ReturnType<typeof client.decisions.create>>);
+		const confirmation = spyOn(client.responses, "create").mockResolvedValue({
+			status: "completed",
+			output_text: JSON.stringify({ direct }),
+		} as Awaited<ReturnType<typeof client.responses.create>>);
+		const transcription = spyOn(
+			media,
+			"downloadAndTranscribeByFileId",
+		).mockResolvedValue("Me sorprendió escuchar esa voz.");
+		const observe = spyOn(
+			conversation,
+			"observeConversationTurn",
+		).mockResolvedValue(undefined);
+		const processTurn = spyOn(
+			conversation,
+			"processConversation",
+		).mockImplementation(async (ctx) => {
+			await ctx.reply("Aquí estoy.");
+			return true;
+		});
+		try {
+			await groupTextHandler()(ctx);
+			expect(decisions).toHaveBeenCalledTimes(1);
+			expect(confirmation).toHaveBeenCalledTimes(1);
+			const request = confirmation.mock.calls[0]?.[0];
+			const confirmationInput = JSON.parse(String(request?.input));
+			expect(confirmationInput).toMatchObject({
+				botName: "Nora",
+				currentMessage: text,
+			});
+			expect(confirmationInput.replyTargetIsSameSpeaker).toBe(
+				reply === "none" ? undefined : reply === "own",
+			);
+			expect(spies.replies.map((message) => message.text)).toEqual(
+				direct ? ["Aquí estoy."] : [],
+			);
+			expect(observe).toHaveBeenCalledTimes(direct ? 0 : 1);
+			expect(transcription).toHaveBeenCalledTimes(reply === "own" ? 1 : 0);
+			if (direct)
+				expect(processTurn.mock.calls[0]?.[3]?.mentionType).toBe("name");
+			if (reply === "own")
+				expect(processTurn.mock.calls[0]?.[1]).toContain("referenced by Ana");
+		} finally {
+			for (const mock of [
+				botName,
+				decisions,
+				confirmation,
+				transcription,
+				observe,
+				processTurn,
+			])
+				mock.mockRestore();
+			if (previousProvider === undefined)
+				delete process.env.CLASSIFIER_PROVIDER;
+			else process.env.CLASSIFIER_PROVIDER = previousProvider;
+			if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+			else process.env.OPENAI_API_KEY = previousKey;
+		}
+	},
+);
 
 describe("group message helpers", () => {
 	test("isUsableTranscription", () => {

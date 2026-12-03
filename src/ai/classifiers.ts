@@ -56,6 +56,7 @@ export interface GroupMessageIntentInput {
 		message: string;
 		isBot: boolean;
 	};
+	replyTargetIsSameSpeaker?: boolean;
 }
 
 export type GroupMessageIntentDecision = "respond" | "silence";
@@ -343,6 +344,7 @@ export async function classifyGroupSocialIntent(
 		minutesSinceLastBotMessage: input.minutesSinceLastBotMessage,
 		replyContext: formatReplyContext(input.replyContext),
 		replyTargetIsBot: input.replyContext?.isBot,
+		replyTargetIsSameSpeaker: input.replyTargetIsSameSpeaker,
 	});
 	if (decision !== null) return decision;
 

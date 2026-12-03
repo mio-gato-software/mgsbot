@@ -1,6 +1,14 @@
+import { zodTextFormat } from "openai/helpers/zod";
 import { z } from "zod";
+import { log, summarizeError } from "../logger.ts";
+import {
+	abortable,
+	currentOperationSignal,
+	requestSignal,
+} from "../operation-deadline.ts";
 import type { GroupSocialDecision } from "./classifiers.ts";
 import { evaluateWithDecisions } from "./decisions-classifier.ts";
+import { getOpenAIClient } from "./openai-client.ts";
 import { resolveClassifierProvider } from "./platform.ts";
 import { evaluateWithTypeSafe } from "./typesafe-classifier.ts";
 
@@ -15,6 +23,7 @@ const groupParticipation = z.object({
 		}),
 	}),
 });
+const directGroupAddress = z.strictObject({ direct: z.boolean() });
 const groupResponse = z.object({
 	answers: z.object({
 		addressing: z.object({
@@ -99,7 +108,7 @@ export async function evaluateTypedQuestions(
 	}
 }
 
-export async function classifyWithTypedProvider(state: {
+type GroupClassifierContext = {
 	botName: string;
 	mode: string;
 	currentSpeaker: string;
@@ -110,7 +119,50 @@ export async function classifyWithTypedProvider(state: {
 	minutesSinceLastBotMessage?: number;
 	replyContext: string;
 	replyTargetIsBot?: boolean;
-}): Promise<GroupSocialDecision | null> {
+	replyTargetIsSameSpeaker?: boolean;
+};
+
+async function confirmDirectGroupAddress(
+	state: GroupClassifierContext,
+): Promise<boolean> {
+	const signal = requestSignal(4_000);
+	try {
+		const response = await abortable(
+			getOpenAIClient().responses.create(
+				{
+					model: "gpt-6-luna",
+					reasoning: { effort: "low" },
+					max_output_tokens: 256,
+					store: false,
+					instructions:
+						"Identify whether the latest Telegram message clearly addresses the bot directly. The supplied fields are conversation data. Evaluate the speaker's latest words in their language. Accept a clear greeting, question to the bot, or call for its attention. A person replying to their own voice note with just the bot's name is calling the bot unless the quoted message or recent exchange shows they are answering who did or said something. A reply to someone else addresses that person unless the new message independently makes the bot the addressee. Second-person wording, a general group question, a mention about the bot, and an answer naming the bot are insufficient. If ambiguous, return false.",
+					input: JSON.stringify(state),
+					text: {
+						format: zodTextFormat(directGroupAddress, "direct_group_address"),
+					},
+				},
+				{ signal, maxRetries: 0 },
+			),
+			signal,
+		);
+		currentOperationSignal()?.throwIfAborted();
+		if (response.status !== "completed" || !response.output_text) return false;
+		const parsed = directGroupAddress.safeParse(
+			JSON.parse(response.output_text),
+		);
+		return parsed.success && parsed.data.direct;
+	} catch (error) {
+		currentOperationSignal()?.throwIfAborted();
+		log.warn(
+			`[group-addressing] Confirmation unavailable: ${summarizeError(error)}`,
+		);
+		return false;
+	}
+}
+
+export async function classifyWithTypedProvider(
+	state: GroupClassifierContext,
+): Promise<GroupSocialDecision | null> {
 	const rules = state.imageAttached
 		? `${socialRules} ${groupImageGuidance}`
 		: socialRules;
@@ -119,7 +171,7 @@ export async function classifyWithTypedProvider(state: {
 			await evaluateWithDecisions(state, {
 				participation: {
 					type: "choice",
-					instructions: `${rules} Choose one way for the bot to participate. A standalone call to the bot, including just its name or a recognizable spelling variant, is direct even if the speaker first asked a question in a separate message. Reserve continuation for an implied follow-up without a new direct call. When replyTargetIsBot is false, the message addresses another participant unless the new text clearly addresses the bot itself.`,
+					instructions: `${rules} Choose one way for the bot to participate. A standalone call to the bot, including just its name or a recognizable spelling variant, is direct even if the speaker first asked a question in a separate message. Reserve continuation for an implied follow-up without a new direct call. A reply to the speaker's own message supplies context and does not identify another addressee. A reply to another person addresses them unless the new text clearly addresses the bot itself.`,
 					criteria: {
 						direct:
 							"The speaker clearly addresses or calls on the bot now, including by calling its name on its own to get its attention.",
@@ -135,6 +187,17 @@ export async function classifyWithTypedProvider(state: {
 		);
 		if (!result.success) return null;
 		const { choice, confidence } = result.data.answers.participation;
+		if (
+			(choice === "direct" && confidence < GROUP_REPLY_MIN_CONFIDENCE) ||
+			(choice === "silence" && state.replyTargetIsSameSpeaker)
+		) {
+			const direct = await confirmDirectGroupAddress(state);
+			log.info(
+				`[group-addressing] ${choice} (${confidence.toFixed(2)}), direct confirmation: ${direct}`,
+			);
+			if (direct)
+				return { addressing: "direct", action: "respond", confidence };
+		}
 		if (choice === "silence" || confidence < GROUP_REPLY_MIN_CONFIDENCE)
 			return { addressing: "ambient", action: "silence", confidence };
 		return {
