@@ -420,14 +420,14 @@ test("mobile and exact portrait canvases reject square and landscape source imag
 	}
 });
 
-test("a framed report is redrawn once and only a readable edge-to-edge portrait is released", async () => {
+test("portrait report corrections carry forward into a final redraw that still requires approval", async () => {
 	const pixel = Buffer.from(
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII=",
 		"base64",
 	);
 	const portrait = await new Bun.Image(pixel).resize(100, 160).png().buffer();
 	const dimensions = { width: 808, height: 1280 };
-	for (const accepted of [true, false]) {
+	for (const approvedAttempt of [2, 3, undefined]) {
 		let reviews = 0;
 		const prompts: string[] = [];
 		const result = generateScheduledImage(
@@ -446,18 +446,28 @@ test("a framed report is redrawn once and only a readable edge-to-edge portrait 
 				expect(visual.description).toBe("Una tabla sin marco");
 				expect(report).toBe("Azul 3–2 Verde");
 				reviews++;
-				return reviews === 2 && accepted
-					? null
-					: "Remove the decorative frame and enlarge the team names.";
+				if (reviews === approvedAttempt) return null;
+				return reviews === 1
+					? { kind: "layout", correction: "Remove the decorative frame." }
+					: { kind: "data", correction: "Verde should have 2 runs." };
 			},
 		);
-		if (accepted)
+		if (approvedAttempt)
 			expect(await new Bun.Image(await result).metadata()).toMatchObject(
 				dimensions,
 			);
-		else await expect(result).rejects.toThrow("failed validation");
-		expect(prompts).toHaveLength(2);
+		else
+			await expect(result).rejects.toMatchObject({
+				name: "ReportImageValidationError",
+			});
+		expect(prompts).toHaveLength(approvedAttempt ?? 3);
 		expect(prompts[1]).toContain("Remove the decorative frame");
 		expect(prompts[1]).toContain("Azul 3–2 Verde");
+		if (prompts.length === 3) {
+			expect(prompts[2]).toContain("Redraw from the verified report");
+			expect(prompts[2]).toContain("Remove the decorative frame");
+			expect(prompts[2]).toContain("Verde should have 2 runs");
+			expect(prompts[2]).toContain("Azul 3–2 Verde");
+		}
 	}
 });
