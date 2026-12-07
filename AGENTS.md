@@ -14,7 +14,7 @@ When touching an existing heuristic decision path, replace it with model-based i
 
 ## Project Overview
 
-MGS Bot is a conversational Telegram bot built with **grammY** + pluggable chat and support providers, running on **Bun**. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. OpenAI alone (`OPENAI_API_KEY`, default chat model `gpt-6-luna`) covers most AI functionality; Gemini remains optional.
+MGS Bot is a conversational Telegram bot built with **grammY** + pluggable chat and support providers, running on **Bun**. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. OpenAI alone (`OPENAI_API_KEY`, default chat model `gpt-6.2-sol`) covers most AI functionality; Gemini remains optional.
 
 ## Commands
 
@@ -239,7 +239,7 @@ Per-chat writes are serialized with `withChatLock()` (`src/memory/locks.ts`); st
 
 **Storage maintenance:** `MEMORY_DIR` defaults to `./memory`; `bun test` forces a disposable root through `tests/preload.ts`. Loaders validate legacy and v1 data and preserve damaged files by refusing writes. Backups are staged, hashed, verified, then published; startup awaits a verified daily snapshot before migrations. Daily confidence decay is checked hourly during continuous uptime. See `docs/maintenance.md` for recovery.
 
-**Embeddings** (`src/embeddings.ts`): Uses `EMBEDDING_PROVIDER` (`gemini-embedding-2` or `text-embedding-3-small`, both default 768-d). Disk-persisted LRU cache (max 5000 entries) at `memory/embedding-cache.json`, persisted every 60 seconds by the application lifecycle; importing the module starts no timer. Cache keys include model+dim so switching providers does not mix vectors. Startup compares `memory/embedding-config.json` to the current provider/model/dim and rewrites stale fact/episode vectors (`src/memory/reembed.ts`; disable with `AUTO_REEMBED=false`). Used for semantic fact dedup, episode relevance ranking, and memory retrieval.
+**Embeddings** (`src/embeddings.ts`): Uses `EMBEDDING_PROVIDER` (`gemini-embedding-2` or `text-embedding-3-large`, both default 768-d). Disk-persisted LRU cache (max 5000 entries) at `memory/embedding-cache.json`, persisted every 60 seconds by the application lifecycle; importing the module starts no timer. Cache keys include model+dim so switching providers does not mix vectors. Startup compares `memory/embedding-config.json` to the current provider/model/dim and rewrites stale fact/episode vectors (`src/memory/reembed.ts`; disable with `AUTO_REEMBED=false`). Used for semantic fact dedup, episode relevance ranking, and memory retrieval.
 
 **Identities** (`src/identities.ts`): Maps Telegram user IDs to canonical names with alias tracking. Handles name changes by adding old names as aliases. Prefix matching (e.g., the fictional "Lucía" matches "Lucía Ejemplo"). Used to link facts across name variations.
 
@@ -327,7 +327,7 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 - `BOT_TOKEN` (required): Telegram bot token
 - `CHAT_PROVIDER`: `gemini` or `openai` by available key, plus `openrouter`, `anthropic`, `azure`, `alibaba`, `fireworks`, `deepseek`, or `fal`
 - `AI_PLATFORM`: Default for chat + support axes (`gemini` or `openai`). Auto-selects `openai` when only `OPENAI_API_KEY` is set.
-- `OPENAI_API_KEY`: Enough on its own for most features. Default chat model is `gpt-6-luna`.
+- `OPENAI_API_KEY`: Enough on its own for most features. Default chat model is `gpt-6.2-sol`.
 - `GOOGLE_API_KEY`: Optional if OpenAI is set. Still required for Gemini chat/support and YouTube analysis.
 - `GEMINI_MODEL`: Gemini chat model (default: `gemini-3.6-flash`)
 - `BACKGROUND_MODEL`: Pinned model for background memory work — fact extraction, narrative updates, janitor (defaults to `gpt-6-luna` or `gemini-3.6-flash` from `BACKGROUND_PROVIDER`)
@@ -339,7 +339,7 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 - `AZURE_API_KEY` / `AZURE_ENDPOINT` / `AZURE_MODEL`: Required if using Azure (default model: `Kimi-K2.5`)
 - `DASHSCOPE_API_KEY` / `DASHSCOPE_MODEL`: Required if using Alibaba (default model: `qwen3.5-plus`)
 - `FIREWORKS_API_KEY` / `FIREWORKS_MODEL`: Required if using Fireworks (default model: `accounts/fireworks/models/glm-5`)
-- `OPENAI_MODEL`: OpenAI chat model (default: `gpt-6-luna`)
+- `OPENAI_MODEL`: OpenAI chat model (default: `gpt-6.2-sol`)
 - `OPENAI_IMAGE_MODEL` / `GEMINI_IMAGE_MODEL`: Independent image-generation models
 - `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`: Required if using DeepSeek (default model: `deepseek-v4-pro`)
 - `FAL_API_KEY` / `FAL_MODEL`: Required if using fal.ai chat (default model: `google/gemini-2.5-pro`)
@@ -377,7 +377,7 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 
 - **Runtime:** Bun v1.4.2 (pinned in CI)
 - **Bot framework:** grammY (`grammy` ^1.46.0)
-- **AI:** OpenAI (`openai` ^7.30.0, default chat `gpt-6-luna`) and/or Google GenAI (`@google/genai` 2.27.0)
+- **AI:** OpenAI (`openai` ^7.30.0, default chat `gpt-6.2-sol`) and/or Google GenAI (`@google/genai` 2.27.0)
 - **Language:** TypeScript (strict mode incl. `noUncheckedIndexedAccess`, ESNext target, bundler module resolution; checked via `bun run typecheck`)
 - **Source code language:** English (variables, functions, comments, file names)
 - **Linter/Formatter:** Biome (`@biomejs/biome` 2.5.15, config in `biome.json`)

@@ -146,6 +146,27 @@ for (const Provider of [FalSttProvider, LemonFoxSttProvider]) {
 	});
 }
 
+test("default OpenAI transcription sends GPT-Transcribe hints and the audio extension", async () => {
+	delete process.env.OPENAI_STT_MODEL;
+	tutor.mockReturnValue(true);
+	const mp3 = join(inputDir, "source.mp3");
+	await Bun.write(mp3, "audio bytes");
+	intercept(() =>
+		Response.json({ text: " Hello ", languages: [{ code: "en" }] }),
+	);
+
+	expect(await new OpenAISttProvider().transcribe(mp3, "audio/mpeg")).toBe(
+		"Hello",
+	);
+	const form = await requests[0]?.formData();
+	expect(form?.get("model")).toBe("gpt-transcribe");
+	expect(form?.get("languages[]")).toBe("en");
+	expect(form?.has("language")).toBe(false);
+	const file = form?.get("file");
+	expect(file).toBeInstanceOf(File);
+	expect(file).toMatchObject({ name: "audio.mp3", type: "audio/mpeg" });
+});
+
 const upload = mock(async (_params: unknown) => ({
 	name: "files/audio",
 	uri: "https://google.test/audio",
@@ -316,6 +337,54 @@ for (const Provider of [
 		}
 	});
 }
+test("default OpenAI synthesis reads the supplied text and writes MP3 audio", async () => {
+	delete process.env.OPENAI_TTS_MODEL;
+	intercept(() =>
+		Response.json({
+			choices: [
+				{
+					finish_reason: "stop",
+					message: {
+						audio: {
+							data: Buffer.from("mp3 bytes").toString("base64"),
+						},
+					},
+				},
+			],
+		}),
+	);
+
+	const path = await new OpenAITtsProvider().synthesize("Hola, ¿cómo estás?");
+	await savedAudio(path);
+	expect(path.endsWith(".mp3")).toBe(true);
+	expect(new URL(requests[0]?.url ?? "").pathname).toBe("/v1/chat/completions");
+	expect(await requests[0]?.json()).toMatchObject({
+		model: "gpt-audio-1.5",
+		modalities: ["text", "audio"],
+		audio: { voice: "coral", format: "mp3" },
+		store: false,
+		messages: [
+			{ role: "system" },
+			{ role: "user", content: "Hola, ¿cómo estás?" },
+		],
+	});
+});
+
+test("default OpenAI synthesis rejects an incomplete audio reply", async () => {
+	delete process.env.OPENAI_TTS_MODEL;
+	intercept(() =>
+		Response.json({
+			choices: [
+				{ finish_reason: "length", message: { audio: { data: "YQ==" } } },
+			],
+		}),
+	);
+
+	await expect(new OpenAITtsProvider().synthesize("Hola")).rejects.toThrow(
+		"no complete speech audio",
+	);
+});
+
 test("fal TTS rejects a missing audio URL and a failed download", async () => {
 	intercept(() => Response.json({}));
 	await expect(new FalTtsProvider().synthesize("Hello")).rejects.toThrow(

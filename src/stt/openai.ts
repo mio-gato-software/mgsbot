@@ -1,3 +1,4 @@
+import { extname } from "node:path";
 import { toFile } from "openai";
 import { getOpenAIClient } from "../ai/openai-client.ts";
 import { resolveOpenAISttModel } from "../ai/platform.ts";
@@ -12,13 +13,20 @@ export class OpenAISttProvider implements SttProvider {
 		const model = resolveOpenAISttModel();
 		log.debug("[STT:openai] Transcribing with", model);
 
-		const file = await toFile(Bun.file(filePath).stream(), "audio.ogg", {
-			type: mimeType || "audio/ogg",
-		});
+		const extension = extname(filePath) || ".ogg";
+		const file = await toFile(
+			Bun.file(filePath).stream(),
+			`audio${extension}`,
+			{
+				type: mimeType || "audio/ogg",
+			},
+		);
+		const languageHint =
+			model === "gpt-transcribe" ? { languages: ["en"] } : { language: "en" };
 		const response = await getOpenAIClient().audio.transcriptions.create({
 			file,
 			model,
-			...(isTutorActive() ? { language: "en" } : {}),
+			...(isTutorActive() ? languageHint : {}),
 		});
 
 		const text = response.text?.trim() ?? "";

@@ -17,7 +17,7 @@ test("reference requests carry the original image and composition guidance for t
 			if (request.url.includes('api.openai.com')) {
 				const form = await request.formData();
 				const image = form.get('image');
-				requests.push({ provider: 'openai', endpoint: new URL(request.url).pathname, prompt: form.get('prompt'), bytes: await image.text() });
+				requests.push({ provider: 'openai', endpoint: new URL(request.url).pathname, model: form.get('model'), prompt: form.get('prompt'), bytes: await image.text() });
 				return Response.json({ data: [{ b64_json: 'cGl4ZWxz' }] });
 			}
 			if (request.url === 'https://fal.media/files/example/result.png') return new Response('pixels');
@@ -46,6 +46,7 @@ test("reference requests carry the original image and composition guidance for t
 		env: {
 			...process.env,
 			OPENAI_API_KEY: "test-no-network",
+			OPENAI_IMAGE_MODEL: "",
 			GOOGLE_API_KEY: "test-no-network",
 			FAL_API_KEY: "test-no-network",
 			NODE_ENV: "production",
@@ -84,5 +85,8 @@ test("reference requests carry the original image and composition guidance for t
 		expect(requests[i + 2].prompt).toContain("preserve the original pose");
 		expect(requests[i + 2].prompt).not.toContain("Create a new image");
 	}
-	expect(requests[0].endpoint).toBe("/v1/images/edits");
+	expect(requests[0]).toMatchObject({
+		endpoint: "/v1/images/edits",
+		model: "gpt-image-2.6-sunburst",
+	});
 });

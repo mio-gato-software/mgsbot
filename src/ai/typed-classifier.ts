@@ -9,7 +9,10 @@ import {
 import type { GroupSocialDecision } from "./classifiers.ts";
 import { evaluateWithDecisions } from "./decisions-classifier.ts";
 import { getOpenAIClient } from "./openai-client.ts";
-import { resolveClassifierProvider } from "./platform.ts";
+import {
+	DEFAULT_OPENAI_CLASSIFIER_MODEL,
+	resolveClassifierProvider,
+} from "./platform.ts";
 import { evaluateWithTypeSafe } from "./typesafe-classifier.ts";
 
 const probability = z.number().finite().min(0).max(1);
@@ -130,7 +133,7 @@ async function confirmDirectGroupAddress(
 		const response = await abortable(
 			getOpenAIClient().responses.create(
 				{
-					model: "gpt-6-luna",
+					model: DEFAULT_OPENAI_CLASSIFIER_MODEL,
 					reasoning: { effort: "low" },
 					max_output_tokens: 256,
 					store: false,

@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { operationFetch, REQUEST_TIMEOUT_MS } from "../operation-deadline.ts";
 import {
+	DEFAULT_OPENAI_REASONING_EFFORT,
 	type OpenAIReasoningEffort,
 	openAIModelSupportsReasoning,
 	resolveOpenAIReasoningEffort,
@@ -28,5 +29,10 @@ export function openaiReasoningConfig(
 	effort: OpenAIReasoningEffort = resolveOpenAIReasoningEffort(),
 ): { reasoning?: { effort: OpenAIReasoningEffort } } {
 	if (!openAIModelSupportsReasoning(model)) return {};
+	if (
+		effort === "none" &&
+		(model === "gpt-6.2-sol" || model.startsWith("gpt-6.2-sol-"))
+	)
+		return { reasoning: { effort: DEFAULT_OPENAI_REASONING_EFFORT } };
 	return { reasoning: { effort } };
 }

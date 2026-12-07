@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { openaiReasoningConfig } from "../src/ai/openai-client.ts";
 import {
 	DEFAULT_GEMINI_BACKGROUND_MODEL,
 	DEFAULT_GEMINI_CHAT_MODEL,
@@ -14,7 +15,6 @@ import {
 	DEFAULT_OPENAI_CHAT_MODEL,
 	DEFAULT_OPENAI_DOCUMENT_MODEL,
 	DEFAULT_OPENAI_EMBEDDING_DIM,
-	DEFAULT_OPENAI_EMBEDDING_MODEL,
 	DEFAULT_OPENAI_IMAGE_MODEL,
 	DEFAULT_OPENAI_IMAGE_QUALITY,
 	DEFAULT_OPENAI_IMAGE_SIZE,
@@ -102,12 +102,12 @@ describe("AI platform", () => {
 		expect(resolveImageProviderName(openaiOnly)).toBe("openai");
 	});
 
-	test("uses Luna and text-embedding-3-small on OpenAI", () => {
+	test("uses GPT-6.2 Sol for chat and OpenAI's large v3 embeddings", () => {
 		const env = { OPENAI_API_KEY: "sk-test" };
 		expect(resolveOpenAIChatModel(env)).toBe(DEFAULT_OPENAI_CHAT_MODEL);
-		expect(resolveOpenAIChatModel(env)).toBe("gpt-6-luna");
+		expect(resolveOpenAIChatModel(env)).toBe("gpt-6.2-sol");
 		expect(resolveEmbeddingProvider(env)).toBe("openai");
-		expect(resolveEmbeddingModel(env)).toBe(DEFAULT_OPENAI_EMBEDDING_MODEL);
+		expect(resolveEmbeddingModel(env)).toBe("text-embedding-3-large");
 		expect(resolveBackgroundModel(env)).toBe(DEFAULT_OPENAI_BACKGROUND_MODEL);
 	});
 });
@@ -209,7 +209,7 @@ describe("independent image models", () => {
 });
 
 describe("model fallbacks", () => {
-	test("OpenAI vision and documents fall back to OPENAI_MODEL then Luna", () => {
+	test("OpenAI vision and documents honor the shared model before their defaults", () => {
 		expect(resolveOpenAIVisionModel({})).toBe(DEFAULT_OPENAI_VISION_MODEL);
 		expect(resolveOpenAIDocumentModel({})).toBe(DEFAULT_OPENAI_DOCUMENT_MODEL);
 		expect(resolveOpenAIVisionModel({ OPENAI_MODEL: "gpt-5.6-terra" })).toBe(
@@ -296,13 +296,21 @@ describe("embedding configuration", () => {
 		expect(
 			resolveEmbeddingModel({
 				OPENAI_API_KEY: "sk",
-				EMBEDDING_MODEL: "text-embedding-3-large",
+				EMBEDDING_MODEL: "text-embedding-3-small",
 			}),
-		).toBe("text-embedding-3-large");
+		).toBe("text-embedding-3-small");
 	});
 });
 
 describe("OpenAI reasoning effort", () => {
+	test("uses low when GPT-6.2 Sol is configured with an unsupported none effort", () => {
+		expect(openaiReasoningConfig("gpt-6.2-sol", "none")).toEqual({
+			reasoning: { effort: "low" },
+		});
+		expect(openaiReasoningConfig("gpt-6-luna", "none")).toEqual({
+			reasoning: { effort: "none" },
+		});
+	});
 	test("defaults to low and accepts valid values", () => {
 		expect(resolveOpenAIReasoningEffort({})).toBe("low");
 		expect(

@@ -201,6 +201,7 @@ async function runSingleWordClassifier(
 		if (provider === "openai") {
 			const model = resolveLegacyClassifierModel();
 			const effort = resolveOpenAIClassifierReasoningEffort();
+			const config = openaiReasoningConfig(model, effort);
 			const response = await withRetry(
 				() =>
 					getOpenAIClient().responses.create({
@@ -208,10 +209,10 @@ async function runSingleWordClassifier(
 						input: [{ role: "user", content: prompt }],
 						max_output_tokens: openaiClassifierMaxOutputTokens(
 							maxOutputTokens,
-							effort,
+							config.reasoning?.effort ?? effort,
 						),
 						...(openAIModelSupportsReasoning(model) ? {} : { temperature: 0 }),
-						...openaiReasoningConfig(model, effort),
+						...config,
 					}),
 				2,
 				500,

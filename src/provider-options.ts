@@ -4,6 +4,8 @@ import {
 	DEFAULT_GEMINI_CHAT_MODEL,
 	DEFAULT_OPENAI_CHAT_MODEL,
 	DEFAULT_OPENAI_IMAGE_MODEL,
+	DEFAULT_OPENAI_STT_MODEL,
+	DEFAULT_OPENAI_TTS_MODEL,
 	resolveAiPlatform,
 	resolveBackgroundProvider,
 	resolveClassifierModel,
@@ -80,7 +82,7 @@ export const CHAT_PROVIDERS = [
 		modelEnv: "OPENAI_MODEL",
 		defaultModel: DEFAULT_OPENAI_CHAT_MODEL,
 		description:
-			"Chat through OpenAI (default gpt-6-luna). With only OPENAI_API_KEY, the same key can also cover embeddings, STT, TTS, images, PDFs, and background work.",
+			"Chat through OpenAI. With only OPENAI_API_KEY, the same key can also cover embeddings, STT, TTS, images, PDFs, and background work.",
 	},
 	{
 		name: "deepseek",
@@ -141,7 +143,7 @@ export const TTS_PROVIDERS = [
 		label: "OpenAI",
 		requiredEnv: ["OPENAI_API_KEY"],
 		modelEnv: "OPENAI_TTS_MODEL",
-		defaultModel: "gpt-4o-mini-tts",
+		defaultModel: DEFAULT_OPENAI_TTS_MODEL,
 		description: "Auto-selected last when OPENAI_API_KEY is set.",
 	},
 ] as const satisfies readonly ProviderOption<string>[];
@@ -170,7 +172,7 @@ export const STT_PROVIDERS = [
 		label: "OpenAI",
 		requiredEnv: ["OPENAI_API_KEY"],
 		modelEnv: "OPENAI_STT_MODEL",
-		defaultModel: "gpt-4o-mini-transcribe",
+		defaultModel: DEFAULT_OPENAI_STT_MODEL,
 		description: "OpenAI transcription when OPENAI_API_KEY is set.",
 	},
 ] as const satisfies readonly ProviderOption<string>[];
@@ -196,7 +198,7 @@ export const IMAGE_PROVIDERS = [
 		requiredEnv: ["OPENAI_API_KEY"],
 		modelEnv: "OPENAI_IMAGE_MODEL",
 		defaultModel: DEFAULT_OPENAI_IMAGE_MODEL,
-		description: "OpenAI Images API (gpt-image-2 by default).",
+		description: "OpenAI Images API for image generation and editing.",
 	},
 ] as const satisfies readonly ProviderOption<string>[];
 
