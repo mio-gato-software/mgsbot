@@ -456,7 +456,9 @@ test.each([
 		} as unknown as Awaited<ReturnType<typeof client.decisions.create>>);
 		const confirmation = spyOn(client.responses, "create").mockResolvedValue({
 			status: "completed",
-			output_text: JSON.stringify({ direct }),
+			output_text: JSON.stringify({
+				addressing: direct ? "direct" : "silence",
+			}),
 		} as Awaited<ReturnType<typeof client.responses.create>>);
 		const transcription = spyOn(
 			media,

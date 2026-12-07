@@ -260,7 +260,8 @@ export async function generateWithWebSearch(
 	const canSearch = input.web.isEnabled();
 	const readPage = input.web.read?.bind(input.web);
 	const canRead = !!readPage && (input.web.isReadEnabled?.() ?? true);
-	if (!canSearch && !canRead && !canWeather)
+	const hasLookups = canSearch || canRead || canWeather;
+	if (!hasLookups && !input.fallbackGenerate)
 		return input.generate(input.systemPrompt, input.messages);
 
 	return withDeadline("conversational lookups", timing.timeoutMs, async () => {
@@ -314,6 +315,7 @@ export async function generateWithWebSearch(
 				return call(input.fallbackGenerate);
 			}
 		};
+		if (!hasLookups) return generateStep(input.systemPrompt, remaining);
 		let reviews = 0;
 		let repairs = 0;
 		const finishReviewed = async (

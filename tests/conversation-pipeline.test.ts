@@ -558,6 +558,81 @@ test("a provider deadline sends a retry notice without recording an invented ans
 	}
 });
 
+test.each([[true], [false]])(
+	"a directly addressed group turn recovers from a provider timeout with web tools enabled=%s",
+	async (webEnabled) => {
+		const { withDeadline } = await import("../src/operation-deadline.ts");
+		const { ctx, spies } = makeMockContext({
+			chatType: "group",
+			chatId: ++chatId,
+		});
+		const services = dependencies();
+		services.web = {
+			isEnabled: () => webEnabled,
+			context: async () => "",
+			search: async () => {
+				throw new Error("Unexpected search");
+			},
+			refreshHeadlines: async () => {},
+		};
+		services.generate = () =>
+			withDeadline(
+				"primary group response",
+				10,
+				() => new Promise<never>(() => {}),
+			);
+		let recoveryCalls = 0;
+		services.getGroupReplyFallback = () => async (_system, messages) => {
+			recoveryCalls++;
+			expect(messages.at(-1)?.content).toContain("¿Qué opinas?");
+			return "Creo que vale la pena.";
+		};
+
+		expect(
+			await processConversation(
+				ctx,
+				"¿Qué opinas?",
+				"Ana",
+				{ mentionType: "name" },
+				services,
+			),
+		).toBe(true);
+		expect(recoveryCalls).toBe(1);
+		expect(spies.replies.map((reply) => reply.text)).toEqual([
+			"Creo que vale la pena.",
+		]);
+		expect(
+			(await loadSensory(chatId)).messages.map((message) => message.role),
+		).toEqual(["user", "model"]);
+	},
+);
+
+test("spontaneous group participation does not use the directed-reply fallback", async () => {
+	const { OperationTimeoutError } = await import(
+		"../src/operation-deadline.ts"
+	);
+	const { ctx } = makeMockContext({ chatType: "group", chatId: ++chatId });
+	const services = dependencies();
+	services.generate = async () => {
+		throw new OperationTimeoutError("primary group response");
+	};
+	let recoveryCalls = 0;
+	services.getGroupReplyFallback = () => async () => {
+		recoveryCalls++;
+		return "Hola.";
+	};
+	expect(
+		await processConversation(
+			ctx,
+			"¿Qué opinan?",
+			"Ana",
+			{ groupAutoReply: true },
+			services,
+		),
+	).toBe(false);
+	expect(recoveryCalls).toBe(0);
+});
+
 test("a group retry passes the replied-to bot photo caption to task interpretation", async () => {
 	const services = dependencies();
 	services.prepareImage = async () => {
