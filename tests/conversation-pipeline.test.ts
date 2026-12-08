@@ -14,6 +14,7 @@ import {
 } from "../src/memory/semantic.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
 import { weatherCurrent } from "../src/prompt/sections/activity.ts";
+import { rulesGroup, rulesNewPerson } from "../src/prompt/sections/rules.ts";
 import {
 	defaultResponseDependencies,
 	sendResponse,
@@ -254,6 +255,126 @@ test("a searched reply sends a notice first and keeps raw references out of sens
 	await backgroundTasks.drain();
 	expect(refreshes).toBe(1);
 });
+
+test("an open group question can look up public information without personal memory or agenda actions", async () => {
+	const { ctx, spies } = makeMockContext({
+		chatType: "group",
+		chatId: ++chatId,
+	});
+	const services = dependencies();
+	services.retrieve = async () => {
+		throw new Error("Unexpected historical memory retrieval");
+	};
+	services.commitments = async () => {
+		throw new Error("Unexpected agenda interpretation");
+	};
+	services.assemble = async (context) =>
+		`${await rulesGroup.render(context)}\n${await rulesNewPerson.render(context)}`;
+	services.web = {
+		isEnabled: () => true,
+		context: async () => {
+			throw new Error("Unexpected cached context");
+		},
+		refreshHeadlines: async () => {},
+		search: async () => "Public soundtrack credits list Alba Norte.",
+	};
+	let calls = 0;
+	services.generate = async (system, messages) => {
+		expect(system).toContain("asking anyone in the group");
+		expect(system).toContain(
+			"In ongoing group conversations, go straight to the topic.",
+		);
+		expect(system).not.toContain("Introduce yourself politely");
+		if (++calls === 1)
+			return '[WEB_SEARCH]{"query":"Luces de Abril banda sonora","notice":"Voy a verificarlo."}[/WEB_SEARCH]';
+		expect(messages.at(-1)?.content).toContain("Alba Norte");
+		return "La canta Alba Norte.";
+	};
+	expect(
+		await processConversation(
+			ctx,
+			"¿Quién canta el tema de Luces de Abril?",
+			"Ana",
+			{ groupQuestion: true },
+			services,
+		),
+	).toBe(true);
+	expect(spies.replies.map((reply) => reply.text)).toEqual([
+		"Voy a verificarlo.",
+		"La canta Alba Norte.",
+	]);
+});
+
+test.each([
+	["¿Les parece razonable lo que me piden por el equipo?", "same sender", true],
+	["¿Qué día es feriado la semana que viene?", "same sender", false],
+	["¿Se alcanza a leer cuánto cuesta?", "another sender", false],
+])(
+	"open group question %s uses only a relevant recent photo from the %s",
+	async (question, sender, referencesPhoto) => {
+		const id = ++chatId;
+		const photo = makeMockContext({
+			chatId: id,
+			chatType: "group",
+			photo: [{ file_id: "listing", width: 480, height: 600 }],
+		});
+		await observeConversationTurn(photo.ctx, "[Image from Ana]", "Ana");
+
+		const services = dependencies();
+		services.retrieve = async () => {
+			throw new Error("Unexpected historical memory retrieval");
+		};
+		services.assemble = async (context) => {
+			expect(context.userAttachedImage).toBe(false);
+			return "Group prompt";
+		};
+		const classify = spyOn(
+			services,
+			"referencesRecentImage",
+		).mockImplementation(async (text, recent) => {
+			expect(text).toBe(question);
+			expect(recent.image?.fileId).toBe("listing");
+			return referencesPhoto;
+		});
+		const prepare = spyOn(services, "prepareImage").mockImplementation(
+			async (_ctx, reference, text) => {
+				expect(reference.fileId).toBe("listing");
+				expect(text).toBe(question);
+				return {
+					filePath: "/tmp/mgsbot-test-nonexistent-photo",
+					description: "The listing asks 400 credits.",
+				};
+			},
+		);
+		services.generate = async (_system, messages) => {
+			const latest = messages.at(-1)?.content ?? "";
+			expect(latest.includes("The listing asks 400 credits.")).toBe(
+				referencesPhoto,
+			);
+			return "Aquí va mi respuesta.";
+		};
+		const { ctx } = makeMockContext({
+			chatId: id,
+			chatType: "group",
+			text: question,
+			from: sender === "same sender" ? undefined : { id: 990001 },
+		});
+		expect(
+			await processConversation(
+				ctx,
+				question,
+				"Ana",
+				{ groupQuestion: true },
+				services,
+			),
+		).toBe(true);
+		expect(classify).toHaveBeenCalledTimes(sender === "same sender" ? 1 : 0);
+		expect(prepare).toHaveBeenCalledTimes(referencesPhoto ? 1 : 0);
+		expect(
+			(await loadSensory(id)).messages.filter((message) => message.image),
+		).toHaveLength(1);
+	},
+);
 
 test("chained search and weather persist only the delivered answer, with a single notice", async () => {
 	const { ctx, spies } = makeMockContext({ chatId: ++chatId });
@@ -556,6 +677,81 @@ test("a provider deadline sends a retry notice without recording an invented ans
 			"user",
 		]);
 	}
+});
+
+test.each([[true], [false]])(
+	"a directly addressed group turn recovers from a provider timeout with web tools enabled=%s",
+	async (webEnabled) => {
+		const { withDeadline } = await import("../src/operation-deadline.ts");
+		const { ctx, spies } = makeMockContext({
+			chatType: "group",
+			chatId: ++chatId,
+		});
+		const services = dependencies();
+		services.web = {
+			isEnabled: () => webEnabled,
+			context: async () => "",
+			search: async () => {
+				throw new Error("Unexpected search");
+			},
+			refreshHeadlines: async () => {},
+		};
+		services.generate = () =>
+			withDeadline(
+				"primary group response",
+				10,
+				() => new Promise<never>(() => {}),
+			);
+		let recoveryCalls = 0;
+		services.getGroupReplyFallback = () => async (_system, messages) => {
+			recoveryCalls++;
+			expect(messages.at(-1)?.content).toContain("¿Qué opinas?");
+			return "Creo que vale la pena.";
+		};
+
+		expect(
+			await processConversation(
+				ctx,
+				"¿Qué opinas?",
+				"Ana",
+				{ mentionType: "name" },
+				services,
+			),
+		).toBe(true);
+		expect(recoveryCalls).toBe(1);
+		expect(spies.replies.map((reply) => reply.text)).toEqual([
+			"Creo que vale la pena.",
+		]);
+		expect(
+			(await loadSensory(chatId)).messages.map((message) => message.role),
+		).toEqual(["user", "model"]);
+	},
+);
+
+test("spontaneous group participation does not use the directed-reply fallback", async () => {
+	const { OperationTimeoutError } = await import(
+		"../src/operation-deadline.ts"
+	);
+	const { ctx } = makeMockContext({ chatType: "group", chatId: ++chatId });
+	const services = dependencies();
+	services.generate = async () => {
+		throw new OperationTimeoutError("primary group response");
+	};
+	let recoveryCalls = 0;
+	services.getGroupReplyFallback = () => async () => {
+		recoveryCalls++;
+		return "Hola.";
+	};
+	expect(
+		await processConversation(
+			ctx,
+			"¿Qué opinan?",
+			"Ana",
+			{ groupAutoReply: true },
+			services,
+		),
+	).toBe(false);
+	expect(recoveryCalls).toBe(0);
 });
 
 test("a group retry passes the replied-to bot photo caption to task interpretation", async () => {

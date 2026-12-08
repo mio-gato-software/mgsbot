@@ -529,7 +529,7 @@ test.each(["default", "openai-decisions"] as const)(
 
 test.each([
 	["continuation", 0.93, "continuation", "respond"],
-	["continuation", 0.52, "ambient", "silence"],
+	["group_question", 0.92, "group_question", "respond"],
 	["spontaneous", 0.83, "ambient", "respond"],
 	["silence", 0.91, "ambient", "silence"],
 ] as const)(
@@ -584,8 +584,98 @@ test.each([
 );
 
 test.each([
-	{ status: "incomplete", output_text: '{"direct":true}' },
-	{ status: "completed", output_text: '{"direct":"true"}' },
+	[
+		"¿Quién tiene el dato de dónde publicaron el calendario?",
+		"spontaneous",
+		0.55,
+		"group_question",
+		"group_question",
+		"respond",
+		"",
+	],
+	[
+		"DemoBot, ¿tú me estás leyendo?",
+		"continuation",
+		0.17,
+		"direct",
+		"direct",
+		"respond",
+		"",
+	],
+	[
+		"A ver, DemoBot, dime qué tú crees.",
+		"silence",
+		0.52,
+		"direct",
+		"direct",
+		"respond",
+		"",
+	],
+	[
+		"Mañana te lo voy a recordar.",
+		"silence",
+		0.59,
+		"continuation",
+		"continuation",
+		"respond",
+		"Tu equipo no tiene chance.",
+	],
+	[
+		"¿Todavía pueden remontar?",
+		"continuation",
+		0.37,
+		"silence",
+		"ambient",
+		"silence",
+		"Están a tres juegos.",
+	],
+	[
+		"¿Y si ganan los dos?",
+		"continuation",
+		0.84,
+		"continuation",
+		"ambient",
+		"silence",
+		"",
+	],
+] as const)(
+	"checks the addressee before deciding whether to respond (%s)",
+	async (currentMessage, choice, confidence, confirmed, addressing, action, lastBotMessage) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(
+			async (_url, init) => {
+				const body = JSON.parse(String(init?.body));
+				expect(body.text.format.name).toBe("group_participation_confirmation");
+				expect(JSON.parse(body.input)).toMatchObject({
+					currentMessage,
+					lastBotMessage,
+				});
+				return Response.json({
+					status: "completed",
+					output_text: JSON.stringify({ addressing: confirmed }),
+				});
+			},
+			() => ({
+				answers: [decisionChoice("participation", choice, confidence)],
+			}),
+		);
+
+		expect(
+			await classifyGroupSocialIntent({
+				...input,
+				mode: "message",
+				currentMessage,
+				lastBotMessage,
+			}),
+		).toEqual({ addressing, action, confidence });
+		expect(decisionsSpy).toHaveBeenCalledTimes(1);
+		expect(legacySpy).toHaveBeenCalledTimes(1);
+	},
+);
+
+test.each([
+	{ status: "incomplete", output_text: '{"addressing":"direct"}' },
+	{ status: "completed", output_text: '{"addressing":"spontaneous"}' },
 ])(
 	"an invalid direct-address confirmation stays silent (%s)",
 	async (response) => {

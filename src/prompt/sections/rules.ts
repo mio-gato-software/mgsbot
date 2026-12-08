@@ -47,6 +47,14 @@ export const rulesGroup: PromptSection = {
 	id: "rules.group",
 	render(ctx: PromptContext) {
 		const customRules = ctx.botRules ?? {};
+		if (ctx.groupQuestion) {
+			return bulletList("Group Behavior", [
+				"The latest speaker is asking anyone in the group for information or practical help. Give a brief, useful answer in your usual voice.",
+				"Ask a focused question if you need one detail to identify the answer. Use public lookup when it would help verify the answer and the tool is available.",
+				"Use the group exchange and public facts. Keep private memories out of the reply.",
+				...(customRules.groupRules ?? []),
+			]);
+		}
 		if (ctx.groupContinuation) {
 			return bulletList("Group Behavior", [
 				"The latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages.",
@@ -78,8 +86,8 @@ export const rulesNewPerson: PromptSection = {
 	render(ctx: PromptContext) {
 		const c = loadConfig();
 		const customRules = ctx.botRules ?? {};
-		return bulletList("New Person", [
-			`Introduce yourself politely, stating that you are ${c.botName}.`,
+		return bulletList("Introductions", [
+			`Introduce yourself as ${c.botName} only when someone asks who you are, invites an introduction, or the conversation clearly shows you are meeting for the first time. In ongoing group conversations, go straight to the topic. A pause, a new topic, or missing background context does not make someone new.`,
 			...(customRules.newPersonRules ?? []),
 		]);
 	},

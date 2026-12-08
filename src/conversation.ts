@@ -9,8 +9,16 @@ export {
 } from "./memory/promotion.ts";
 
 import type { Context } from "grammy";
-import { classifyRepeatedSelfie } from "./ai/classifiers.ts";
-import { generateResponse } from "./ai/core.ts";
+import {
+	classifyRecentImageReference,
+	classifyRepeatedSelfie,
+} from "./ai/classifiers.ts";
+import { generateBackgroundResponse, generateResponse } from "./ai/core.ts";
+import {
+	resolveBackgroundModel,
+	resolveBackgroundProvider,
+	supportProviderHasKey,
+} from "./ai/platform.ts";
 import { describeImage } from "./ai/vision.ts";
 import { alertOwner, errorSummary } from "./alerts.ts";
 import { loadBotRules } from "./bot-rules.ts";
@@ -55,11 +63,14 @@ import {
 import {
 	currentOperationSignal,
 	isTimeoutError,
+	REQUEST_TIMEOUT_MS,
+	withDeadline,
 } from "./operation-deadline.ts";
 import { assembleSystemPrompt } from "./prompt/assemble.ts";
 import { buildPromptContext } from "./prompt/context.ts";
 import { buildMessages } from "./prompt/history.ts";
 import { isFullAccessActive, isSimpleAssistantMode } from "./prompt/modes.ts";
+import { getChatProviderInfo } from "./providers/index.ts";
 import type { MediaAttachment } from "./providers/types.ts";
 import { ResearchFailure, researchFailureNotice } from "./research-failure.ts";
 import { parseResponse } from "./response-plan.ts";
@@ -118,16 +129,19 @@ export interface ConversationOptions {
 	userTurnAlreadyRecorded?: boolean;
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
+	groupQuestion?: boolean;
 	/** Current speaker's own transcription, never a quoted audio or page body. */
 	directUserText?: string;
 }
 export interface ConversationDependencies {
 	repeatedSelfie: typeof classifyRepeatedSelfie;
 	generate: typeof generateResponse;
+	getGroupReplyFallback?: () => typeof generateResponse | undefined;
 	retrieve: typeof retrieveMemoryContext;
 	send: typeof sendResponse;
 	assemble: typeof assembleSystemPrompt;
 	prepareImage: typeof prepareImageContext;
+	referencesRecentImage: typeof classifyRecentImageReference;
 	web: ConversationWebContext;
 	weather: ConversationWeatherContext;
 	commitments: typeof handleCommitmentRequest;
@@ -138,10 +152,24 @@ export interface ConversationDependencies {
 export const defaultConversationDependencies: ConversationDependencies = {
 	repeatedSelfie: classifyRepeatedSelfie,
 	generate: generateResponse,
+	getGroupReplyFallback() {
+		const background = resolveBackgroundProvider();
+		if (!supportProviderHasKey(background)) return;
+		const primary = getChatProviderInfo();
+		const sameProvider =
+			primary.provider === background ||
+			(primary.provider === "openrouter/fal" && background === "fal");
+		if (sameProvider && primary.model === resolveBackgroundModel()) return;
+		return (system, messages) =>
+			generateBackgroundResponse(system, messages, "group-reply-recovery", {
+				allowChatFallback: false,
+			});
+	},
 	retrieve: retrieveMemoryContext,
 	send: sendResponse,
 	assemble: assembleSystemPrompt,
 	prepareImage: prepareImageContext,
+	referencesRecentImage: classifyRecentImageReference,
 	web: worldContext,
 	weather: weatherService,
 	commitments: handleCommitmentRequest,
@@ -315,6 +343,8 @@ export async function processConversation(
 			);
 		}
 
+		const skipHistoricalContext =
+			options.skipHistoricalContext || options.groupQuestion;
 		// Recover the latest photo independently of text-history truncation. Never
 		// copy its reference onto follow-up turns: that would renew its lifetime.
 		let reference = incomingImage;
@@ -322,14 +352,22 @@ export async function processConversation(
 		let imageContextNote: string | undefined;
 		if (
 			!isSimpleAssistantMode &&
-			!options.skipHistoricalContext &&
+			(!skipHistoricalContext || options.groupQuestion) &&
 			!mediaAttachment &&
 			!userImagePath &&
 			!ctx.message?.document &&
 			!ctx.message?.photo
 		) {
 			const recent = selectRecentImage(buffer.messages, userId);
-			if (recent?.image) {
+			if (
+				recent?.image &&
+				(!options.groupQuestion ||
+					(await dependencies.referencesRecentImage(
+						directUserText ?? userContent,
+						recent,
+						buffer.messages.slice(buffer.messages.indexOf(recent) + 1, -1),
+					)))
+			) {
 				reference = recent.image;
 				try {
 					const prepared = await dependencies.prepareImage(
@@ -338,7 +376,7 @@ export async function processConversation(
 						userContent,
 					);
 					recoveredImagePath = prepared.filePath;
-					userImagePath = prepared.filePath;
+					if (!options.groupQuestion) userImagePath = prepared.filePath;
 					mediaAttachment = prepared.mediaAttachment;
 					description = prepared.description;
 					imageContextNote = prepared.description
@@ -353,8 +391,7 @@ export async function processConversation(
 		}
 
 		let shouldGenImage = false;
-		const skipHistoricalContext = options?.skipHistoricalContext === true;
-		if (!isSimpleAssistantMode) {
+		if (!isSimpleAssistantMode && !options.groupQuestion) {
 			shouldGenImage = shouldGenerateImageNow(buffer);
 			if (isFullAccessActive()) {
 				shouldGenImage = true;
@@ -377,6 +414,7 @@ export async function processConversation(
 		let recordReportPhoto: ((messageId: number) => Promise<void>) | undefined;
 		const commitmentContext =
 			!options.groupAutoReply &&
+			!options.groupQuestion &&
 			userId &&
 			ctx.message &&
 			!ctx.message.forward_origin
@@ -450,7 +488,10 @@ export async function processConversation(
 					)
 				: "";
 		const lastSelfie =
-			!isSimpleAssistantMode && directUserText && taskResponse === undefined
+			!isSimpleAssistantMode &&
+			!options.groupQuestion &&
+			directUserText &&
+			taskResponse === undefined
 				? buffer.lastSelfie
 				: undefined;
 		const messageId = ctx.message?.message_id;
@@ -505,6 +546,7 @@ export async function processConversation(
 				mentionType: isGroupChat(ctx) ? mentionType : undefined,
 				groupAutoReply: options.groupAutoReply,
 				groupContinuation: options.groupContinuation,
+				groupQuestion: options.groupQuestion,
 				isVoiceMessage,
 				userAttachedImage: !!userImagePath,
 				shouldGenerateImage: shouldGenImage,
@@ -533,12 +575,26 @@ export async function processConversation(
 					latest.content += `\n\n[Reference image dimensions: ${imageSize}]`;
 			}
 
+			const fallbackGenerate =
+				isGroupChat(ctx) &&
+				(mentionType !== "none" ||
+					options.groupContinuation ||
+					options.groupQuestion) &&
+				!messages.some((message) => message.mediaAttachment)
+					? dependencies.getGroupReplyFallback?.()
+					: undefined;
 			let deferred: (() => Promise<void>) | undefined;
 			responseText = await generateWithWebSearch({
 				systemPrompt,
 				messages,
 				chatId,
-				generate: dependencies.generate,
+				generate: fallbackGenerate
+					? (system, history) =>
+							withDeadline("group chat response", REQUEST_TIMEOUT_MS, () =>
+								dependencies.generate(system, history),
+							)
+					: dependencies.generate,
+				fallbackGenerate,
 				web: dependencies.web,
 				weather: dependencies.weather,
 				useCachedContext: !skipHistoricalContext,
