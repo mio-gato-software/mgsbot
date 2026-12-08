@@ -391,6 +391,68 @@ test("a late group follow-up can reply during the spontaneous cooldown", async (
 	}
 });
 
+test("open group questions bypass spontaneous cooldown but quoted and forwarded questions stay passive", async () => {
+	const chatId = -100509;
+	registerGroupAutoReply(chatId);
+	const question =
+		"¿Alguien sabe quién canta el tema de la película Luces de Abril?";
+	const open = makeMockContext({
+		chatType: "group",
+		chatId,
+		text: question,
+	}).ctx;
+	const quoted = makeMockContext({
+		chatType: "group",
+		chatId,
+		text: question,
+		replyToMessage: {
+			from: { id: 123, first_name: "Ana" },
+			text: "Yo vi esa película.",
+		},
+	}).ctx;
+	const forwarded = makeMockContext({
+		chatType: "group",
+		chatId,
+		text: question,
+	}).ctx;
+	Object.assign(forwarded.message ?? {}, {
+		forward_origin: { type: "hidden_user" },
+	});
+	const classify = spyOn(
+		classifiers,
+		"classifyGroupSocialIntent",
+	).mockResolvedValue({
+		addressing: "group_question",
+		action: "respond",
+		confidence: 0.95,
+	});
+	const process = spyOn(conversation, "processConversation").mockResolvedValue(
+		true,
+	);
+	const observe = spyOn(
+		conversation,
+		"observeConversationTurn",
+	).mockResolvedValue(undefined);
+	const handleText = groupTextHandler();
+	try {
+		expect(canAutoReplyInGroup(chatId)).toBe(false);
+		await handleText(open);
+		expect(process.mock.calls[0]?.[1]).toBe(question);
+		expect(process.mock.calls[0]?.[3]).toMatchObject({
+			groupQuestion: true,
+		});
+		await handleText(quoted);
+		await handleText(forwarded);
+		expect(process).toHaveBeenCalledTimes(1);
+		expect(observe).toHaveBeenCalledTimes(2);
+	} finally {
+		classify.mockRestore();
+		process.mockRestore();
+		observe.mockRestore();
+		resetGroupState();
+	}
+});
+
 test.each([
 	{
 		label: "presence check after unrelated chat",

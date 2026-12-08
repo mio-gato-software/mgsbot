@@ -529,6 +529,7 @@ test.each(["default", "openai-decisions"] as const)(
 
 test.each([
 	["continuation", 0.93, "continuation", "respond"],
+	["group_question", 0.92, "group_question", "respond"],
 	["spontaneous", 0.83, "ambient", "respond"],
 	["silence", 0.91, "ambient", "silence"],
 ] as const)(
@@ -583,6 +584,15 @@ test.each([
 );
 
 test.each([
+	[
+		"¿Quién tiene el dato de dónde publicaron el calendario?",
+		"spontaneous",
+		0.55,
+		"group_question",
+		"group_question",
+		"respond",
+		"",
+	],
 	[
 		"DemoBot, ¿tú me estás leyendo?",
 		"continuation",

@@ -186,6 +186,22 @@ export function registerHandlers(bot: Bot): void {
 		const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
 		const replyAwareText = buildReplyAwareTextContent(text, replyContext);
 
+		if (
+			groupDecision?.addressing === "group_question" &&
+			groupDecision.action === "respond"
+		) {
+			if (replyContext || ctx.message.forward_origin) {
+				await observeConversationTurn(ctx, replyAwareText, userName);
+				return;
+			}
+			await processConversation(ctx, replyAwareText, userName, {
+				groupQuestion: true,
+				botOff: isBotOff(),
+				isSleepingHour: isSleepingHour(),
+			});
+			return;
+		}
+
 		// YouTube analysis disabled in simple assistant mode
 		if (
 			commitmentsEnabled() &&

@@ -23,6 +23,7 @@ export interface PromptContextInput {
 	mentionType?: MentionType;
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
+	groupQuestion?: boolean;
 	isVoiceMessage?: boolean;
 	userAttachedImage?: boolean;
 	shouldGenerateImage?: boolean;
@@ -44,6 +45,7 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		mentionType: input.mentionType,
 		groupAutoReply: input.groupAutoReply === true,
 		groupContinuation: input.groupContinuation === true,
+		groupQuestion: input.groupQuestion,
 		isVoiceMessage: input.isVoiceMessage === true,
 		userAttachedImage: input.userAttachedImage === true,
 		shouldGenerateImage: input.shouldGenerateImage === true,

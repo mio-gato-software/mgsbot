@@ -27,6 +27,7 @@ export interface PromptContext {
 	mentionType?: MentionType;
 	groupAutoReply: boolean;
 	groupContinuation: boolean;
+	groupQuestion?: boolean;
 	isVoiceMessage: boolean;
 	userAttachedImage: boolean;
 	shouldGenerateImage: boolean;
