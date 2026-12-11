@@ -13,6 +13,7 @@ import { loadSensory, saveSensory, withChatLock } from "./memory/index.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
+	throwIfOperationCancelled,
 } from "./operation-deadline.ts";
 import { isFullAccessActive, isSimpleAssistantMode } from "./prompt/modes.ts";
 import { buildReplyOptions, parseResponse } from "./response-plan.ts";
@@ -299,6 +300,7 @@ export async function sendResponse(
 			telegramMessageId = delivered?.message_id;
 			voiceSent = true;
 		} catch (error) {
+			throwIfOperationCancelled(error);
 			log.error("[TTS] Voice delivery failed:", error);
 		} finally {
 			if (audioPath)
