@@ -5,7 +5,9 @@ import { log } from "./logger.ts";
 import {
 	decayConfidence,
 	loadSensory,
+	retireSemanticFactByOwner,
 	saveSensory,
+	searchActiveSemanticFacts,
 	withChatLock,
 } from "./memory/index.ts";
 import {
@@ -120,6 +122,7 @@ export function registerCommands(bot: Bot): void {
 				"/on — Encender el bot",
 				"/off — Apagar el bot",
 				"/optimize — Optimizar memorias (decay de confianza)",
+				"/memories — Listar hechos permanentes, buscar (`/memories <texto>`) o retirar uno (`/memories forget <id>`)",
 			].join("\n"),
 			{ parse_mode: "Markdown" },
 		);
@@ -151,5 +154,62 @@ export function registerCommands(bot: Bot): void {
 		} catch (error) {
 			await ctx.reply(`Error optimizando: ${error}`);
 		}
+	});
+
+	// /memories — inspect active/permanent facts or soft-retire one (DM only, owner only)
+	bot.command("memories", async (ctx) => {
+		if (isGroupChat(ctx)) return;
+		const raw = typeof ctx.match === "string" ? ctx.match.trim() : "";
+		const parts = raw.split(/\s+/).filter(Boolean);
+		const sub = parts[0]?.toLowerCase() ?? "";
+
+		if (sub === "forget" || sub === "olvidar" || sub === "retire") {
+			const idArg = parts[1]?.trim() ?? "";
+			if (!idArg) {
+				await ctx.reply(
+					"Uso: /memories forget <id>\nPrimero busca el ID con /memories o /memories <texto>.",
+				);
+				return;
+			}
+			const result = await retireSemanticFactByOwner(idArg);
+			if (result.status === "not_found") {
+				await ctx.reply(`No encontré ningún hecho activo con ID "${idArg}".`);
+				return;
+			}
+			if (result.status === "ambiguous") {
+				await ctx.reply(
+					`Ese prefijo coincide con ${result.matches.length} hechos. Usa un ID más específico:\n${result.matches.map((f) => `- ${f.id}`).join("\n")}`,
+				);
+				return;
+			}
+			const label = result.fact.subject ?? result.fact.category;
+			await ctx.reply(
+				`✅ Hecho retirado:\n[${label}] ${result.fact.content}\nID: ${result.fact.id}`,
+			);
+			return;
+		}
+
+		const facts = await searchActiveSemanticFacts(raw || undefined, 15);
+		if (facts.length === 0) {
+			await ctx.reply(
+				raw
+					? `No encontré hechos activos que coincidan con "${raw}".`
+					: "No hay hechos permanentes activos guardados.",
+			);
+			return;
+		}
+
+		const header = raw
+			? `Hechos activos para "${raw}" (${facts.length}):`
+			: `Hechos permanentes activos (${facts.length}):`;
+		const lines = facts.map((fact) => {
+			const tag = fact.permanent ? "[perm] " : "";
+			const label = fact.subject ?? fact.category;
+			return `• ${tag}[${label}] ${fact.content}\n  id: ${fact.id}`;
+		});
+		const footer =
+			"\nPara retirar uno: /memories forget <id>\nPara buscar: /memories <texto>";
+		const text = `${header}\n\n${lines.join("\n")}\n${footer}`;
+		await ctx.reply(text.length > 4000 ? `${text.slice(0, 3980)}...` : text);
 	});
 }

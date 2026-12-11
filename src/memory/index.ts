@@ -78,8 +78,11 @@ export {
 	getRelevantFacts,
 	isFactActive,
 	loadSemanticStore,
+	type RetireFactResult,
 	reinforceRecalledFacts,
+	retireSemanticFactByOwner,
 	saveSemanticStore,
+	searchActiveSemanticFacts,
 } from "./semantic.ts";
 export {
 	addMessageToSensory,

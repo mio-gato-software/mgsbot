@@ -224,7 +224,8 @@ SPEAKERS IN THIS CONVERSATION:
 ${speakerLines}
 
 SPEAKER ATTRIBUTION RULES:
-- Each speaker ref (P1, P2, ...) identifies a distinct person, even if two speakers have similar or identical display names.
+- Each speaker ref (P1, P2, ...) identifies a distinct Telegram account and person, even if two speakers have similar or identical display names.
+- NEVER record that one listed speaker (e.g. P1) is another listed speaker's (e.g. P2) real name, full name, or alias.
 - For category "person": set "subjectId" to the matching speaker ref (e.g. "P1") ONLY when the fact is about one of the listed speakers, and set "subject" to their listed name.
 - If a fact is about someone NOT in the speaker list (e.g. a relative, friend, or non-member mentioned in conversation), omit "subjectId" and use a clear descriptive "subject" (e.g. "Ana's cousin Luis").
 - Never attribute a statement from a quoted/replied-to person or a forwarded message to the person who replied to or forwarded it.
