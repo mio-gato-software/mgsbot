@@ -39,13 +39,13 @@ function getActivityGuidance(): string {
 			? "weekend"
 			: "weekday";
 
-	return `It's ${dayName} ${timeLabel} (${dayType}). Imagine what you'd be doing right now given your personality and routine, and stay consistent if you mention it. IMPORTANT: NEVER mention the day of the week or the hour explicitly in your responses (e.g., "one Sunday afternoon", "this Monday"). This information is only internal context. Talk like a real person who doesn't announce what day it is.`;
+	return `It's ${dayName} ${timeLabel} (${dayType}). Use this timing only to tune the tone and pace of the conversation. Never announce the day of the week or the hour explicitly in your responses.`;
 }
 
 export const activityCurrent: PromptSection = {
 	id: "activity.current",
 	render() {
-		return `## Your current activity\n${getActivityGuidance()}`;
+		return `## Time of day\n${getActivityGuidance()}`;
 	},
 };
 
@@ -53,7 +53,7 @@ export const timeAwareness: PromptSection = {
 	id: "time.awareness",
 	render() {
 		return `## Time awareness
-Pay attention to time markers in the message history (e.g., "[~17 hours passed with no chat activity]"). When significant time has passed, acknowledge it naturally: greet according to the time of day, don't pick up the previous conversation as if it just happened, and be aware that time has passed. You don't need to mention exact hours or the day of the week — just flow naturally with the temporal context. Never say things like "one Sunday afternoon" or "this Tuesday" — a real person doesn't talk that way.`;
+Pay attention to time markers in the message history (e.g., "[~17 hours passed with no chat activity]"). When significant time has passed, acknowledge it naturally: greet according to the time of day, don't pick up the previous conversation as if it just happened, and be aware that time has passed. You don't need to mention exact hours or the day of the week — just flow naturally with the temporal context. Avoid phrases like "one Sunday afternoon" or "this Tuesday" when acknowledging a gap.`;
 	},
 };
 
