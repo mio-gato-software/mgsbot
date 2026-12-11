@@ -73,7 +73,7 @@ export function registerCommands(bot: Bot): void {
 		const targetGroup = arg === "group" || arg === "grupo";
 
 		if (targetGroup) {
-			if (!Number.isFinite(ALLOWED_GROUP_ID)) {
+			if (!Number.isSafeInteger(ALLOWED_GROUP_ID) || ALLOWED_GROUP_ID >= 0) {
 				await ctx.reply(
 					"Error: ALLOWED_GROUP_ID no está configurado correctamente.",
 				);

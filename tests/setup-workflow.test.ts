@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { join } from "node:path";
 import * as core from "../src/ai/core.ts";
 import { type BotConfig, loadConfig, saveConfig } from "../src/config.ts";
 import { loadSensory } from "../src/memory/sensory.ts";
@@ -7,7 +8,9 @@ import {
 	currentOperationSignal,
 	withDeadline,
 } from "../src/operation-deadline.ts";
+import { memoryPath } from "../src/runtime-paths.ts";
 import { processSetupConversation } from "../src/setup.ts";
+import { loadEnvIntoProcess } from "../src/utils.ts";
 import { buildWizardEnv } from "../src/wizard.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
@@ -231,4 +234,52 @@ test("clearing the group in the wizard saves an explicit disabled value", () => 
 
 	expect(values.split("\n")).toContain("ALLOWED_GROUP_ID=");
 	expect(values.split("\n")).toContain("LOG_LEVEL=warn");
+});
+
+test("the wizard rejects a multiline model name before writing configuration", () => {
+	expect(() =>
+		buildWizardEnv(
+			{
+				botToken: "123456789:example-token",
+				googleApiKey: "",
+				openaiApiKey: "example-key",
+				geminiModel: "",
+				openaiModel: "Example\nModel",
+				ownerUserId: "123456789",
+				language: "en",
+			},
+			{},
+		),
+	).toThrow("single-line text");
+});
+
+test("headless startup with missing credentials exits without opening the wizard", () => {
+	const entry = new URL("../index.ts", import.meta.url).pathname;
+	const result = Bun.spawnSync([process.execPath, "--no-env-file", entry], {
+		cwd: memoryPath(),
+		env: { PATH: process.env.PATH, MEMORY_DIR: process.env.MEMORY_DIR },
+		stdin: "ignore",
+		timeout: 3_000,
+	});
+	expect(result.exitCode).toBe(1);
+	expect(result.stderr.toString()).toContain(
+		"before starting a headless instance",
+	);
+});
+
+test("a process environment value takes precedence over the file", async () => {
+	const file = join(memoryPath(), "env-precedence-fixture");
+	await Bun.write(file, "MGSBOT_FILE_PRECEDENCE_TEST=file\n");
+	process.env.MGSBOT_FILE_PRECEDENCE_TEST = "inherited";
+	try {
+		loadEnvIntoProcess(file);
+		expect(process.env.MGSBOT_FILE_PRECEDENCE_TEST).toBe("inherited");
+		delete process.env.MGSBOT_FILE_PRECEDENCE_TEST;
+		loadEnvIntoProcess(file);
+		expect<string | undefined>(process.env.MGSBOT_FILE_PRECEDENCE_TEST).toBe(
+			"file",
+		);
+	} finally {
+		delete process.env.MGSBOT_FILE_PRECEDENCE_TEST;
+	}
 });

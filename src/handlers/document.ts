@@ -188,7 +188,7 @@ export async function handleDocument(
 					? "I couldn't read that text file. Please send a valid UTF-8 or UTF-16 .txt file no larger than 1 MB."
 					: "No pude leer ese archivo de texto. Envía un .txt UTF-8 o UTF-16 válido de no más de 1 MB.";
 		await ctx.reply(errorMessage).catch(() => {});
-		if (isDev) log.debug("[document handler] Detailed error:", error);
+		if (isDev()) log.debug("[document handler] Detailed error:", error);
 	} finally {
 		receiving.stop();
 		if (filePath) await cleanupFile(filePath);

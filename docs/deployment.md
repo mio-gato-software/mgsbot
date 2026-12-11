@@ -10,6 +10,8 @@ Docker excludes local dotenv files and private runtime and deployment directorie
 
 Run the executable from the installation directory containing its `.env` and persistent data. Relative paths resolve from that working directory. `MEMORY_DIR` can select a separate data root. Save an empty allowed group in the setup wizard to disable group access on restart. Give each instance its own directory, credentials, data and service; in-process locks do not coordinate multiple bot processes against one store.
 
+Environment values supplied by the service or shell take precedence over `.env`. Set the credentials before starting a headless instance. An explicit `--setup` saves the configuration and exits so it can take effect at the next start.
+
 A headless installation can use `memory/bot_profile.json` and `memory/bot_rules.json`; absence of `bot_config.json` is normal in that configuration. Preserve existing profiles and memory during upgrades instead of initializing replacements. See the [README](../README.md#profile-rules-and-character-image) for first-time setup and [maintenance guide](maintenance.md) for recovery.
 
 In the examples below, `mgsbot.service` is a generic service name. Substitute the actual service only in your private deployment configuration. The commands assume a user-level systemd unit; system-level services use the system manager instead.

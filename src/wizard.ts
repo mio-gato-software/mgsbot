@@ -18,6 +18,18 @@ interface ValidationResult {
 	errors: Record<string, string>;
 }
 
+function fieldsWithControlCharacters(data: WizardData): string[] {
+	return Object.entries(data).flatMap(([key, value]) =>
+		typeof value === "string" &&
+		Array.from(value).some((char) => {
+			const code = char.charCodeAt(0);
+			return code < 32 || code === 127;
+		})
+			? [key]
+			: [],
+	);
+}
+
 function validateInputs(data: WizardData): ValidationResult {
 	const errors: Record<string, string> = {};
 	const isEs = data.language === "es";
@@ -46,13 +58,20 @@ function validateInputs(data: WizardData): ValidationResult {
 	if (
 		data.allowedGroupId &&
 		data.allowedGroupId.trim() !== "" &&
-		!/^-?\d+$/.test(data.allowedGroupId.trim())
+		(!/^-\d+$/.test(data.allowedGroupId.trim()) ||
+			!Number.isSafeInteger(Number(data.allowedGroupId)) ||
+			Number(data.allowedGroupId) >= 0)
 	) {
 		errors.allowedGroupId = isEs
 			? "ID de grupo inv\u00e1lido. Debe ser un n\u00famero (generalmente negativo, como -1001234567890)."
 			: "Invalid group ID. It should be a number (usually negative, like -1001234567890).";
 	}
 
+	for (const field of fieldsWithControlCharacters(data)) {
+		errors[field] = isEs
+			? "Usa una sola línea de texto."
+			: "Use one line of text.";
+	}
 	return { valid: Object.keys(errors).length === 0, errors };
 }
 
@@ -60,6 +79,8 @@ export function buildWizardEnv(
 	data: WizardData,
 	current: Record<string, string>,
 ): string {
+	if (fieldsWithControlCharacters(data).length)
+		throw new Error("Setup values must be single-line text");
 	const existing = { ...current };
 
 	// Wizard-managed keys
@@ -557,17 +578,27 @@ function buildWizardHtml(
 
 function findFirstErrorStep(errors: Record<string, string>): number {
 	if (errors.botToken) return 1;
-	if (errors.googleApiKey) return 2;
+	if (
+		errors.googleApiKey ||
+		errors.openaiApiKey ||
+		errors.geminiModel ||
+		errors.openaiModel
+	)
+		return 2;
 	if (errors.ownerUserId || errors.allowedGroupId) return 3;
 	return 0;
 }
 
-function buildSuccessHtml(lang: BotLanguage): string {
+function buildSuccessHtml(lang: BotLanguage, startAfterSave: boolean): string {
 	const isEs = lang === "es";
 	const title = isEs ? "Configuraci\u00f3n Guardada" : "Configuration Saved!";
-	const subtitle = isEs
-		? "Tu bot se est\u00e1 iniciando. Puedes cerrar esta pesta\u00f1a.<br>Ve a Telegram para completar la configuraci\u00f3n de personalidad."
-		: "Your bot is now starting. You can close this tab.<br>Head over to Telegram to complete the personality setup.";
+	const subtitle = !startAfterSave
+		? isEs
+			? "Configuración guardada. Inicia el bot en la terminal."
+			: "Configuration saved. Start the bot from the terminal."
+		: isEs
+			? "Tu bot se est\u00e1 iniciando. Puedes cerrar esta pesta\u00f1a.<br>Ve a Telegram para completar la configuraci\u00f3n de personalidad."
+			: "Your bot is now starting. You can close this tab.<br>Head over to Telegram to complete the personality setup.";
 
 	return `<!DOCTYPE html>
 <html lang="${lang}">
@@ -629,22 +660,6 @@ function escapeHtml(s: string): string {
 		.replace(/"/g, "&quot;");
 }
 
-async function findAvailablePort(preferred: number): Promise<number> {
-	for (let port = preferred; port < preferred + 10; port++) {
-		try {
-			const server = Bun.serve({
-				hostname: "127.0.0.1",
-				port,
-				fetch: () => new Response(""),
-			});
-			server.stop(true);
-			return port;
-		} catch {}
-	}
-	// Fallback: let OS assign
-	return 0;
-}
-
 function openBrowser(url: string): void {
 	const platform = process.platform;
 	try {
@@ -662,10 +677,11 @@ function openBrowser(url: string): void {
 	}
 }
 
-export async function runSetupWizard(): Promise<void> {
-	const port = await findAvailablePort(3000);
-	const url = `http://127.0.0.1:${port}/`;
-
+export async function runSetupWizard({
+	startAfterSave = true,
+}: {
+	startAfterSave?: boolean;
+} = {}): Promise<void> {
 	// Load existing values for pre-filling (--setup re-run).
 	// Secret values are never sent to the browser; blank submissions keep them.
 	const existing = parseEnvFile();
@@ -692,11 +708,10 @@ export async function runSetupWizard(): Promise<void> {
 	return new Promise<void>((resolve) => {
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
-			port,
-			async fetch(req) {
-				// The listen port is fixed (findAvailablePort ran before serve), so
-				// validate against it directly instead of reading server.port.
-				const serverPort = port;
+			port: 0,
+			async fetch(req, listener) {
+				const serverPort = listener.port;
+				if (!serverPort) return new Response("Unavailable", { status: 503 });
 				const host = req.headers.get("host");
 				if (
 					host !== `127.0.0.1:${serverPort}` &&
@@ -743,9 +758,9 @@ export async function runSetupWizard(): Promise<void> {
 					}
 
 					// Blank secret fields keep the previously configured values
-					const submittedBotToken = (fields.botToken ?? "").trim();
-					const submittedApiKey = (fields.googleApiKey ?? "").trim();
-					const submittedOpenAiKey = (fields.openaiApiKey ?? "").trim();
+					const submittedBotToken = fields.botToken ?? "";
+					const submittedApiKey = fields.googleApiKey ?? "";
+					const submittedOpenAiKey = fields.openaiApiKey ?? "";
 
 					const data: WizardData = {
 						botToken: submittedBotToken || (existing.BOT_TOKEN ?? ""),
@@ -798,7 +813,7 @@ export async function runSetupWizard(): Promise<void> {
 						resolve();
 					}, 500);
 
-					return new Response(buildSuccessHtml(data.language), {
+					return new Response(buildSuccessHtml(data.language, startAfterSave), {
 						headers: { "Content-Type": "text/html; charset=utf-8" },
 					});
 				}
@@ -807,9 +822,7 @@ export async function runSetupWizard(): Promise<void> {
 			},
 		});
 
-		const actualPort = server.port;
-		const actualUrl =
-			actualPort !== port ? `http://127.0.0.1:${actualPort}/` : url;
+		const actualUrl = `http://127.0.0.1:${server.port}/`;
 
 		console.log("");
 		console.log(

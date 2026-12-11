@@ -170,12 +170,12 @@ export function parseEnvFile(path = "./.env"): Record<string, string> {
 }
 
 /**
- * Load a .env file into process.env (existing keys are overwritten).
+ * Fill unset process environment values from a .env file.
  */
 export function loadEnvIntoProcess(path = "./.env"): void {
 	const env = parseEnvFile(path);
 	for (const [key, value] of Object.entries(env)) {
-		process.env[key] = value;
+		process.env[key] ??= value;
 	}
 }
 
@@ -211,4 +211,6 @@ export function safeMediaExtension(
 }
 
 /** Verbose dev logging gate (NODE_ENV=development). */
-export const isDev = process.env.NODE_ENV === "development";
+export function isDev(): boolean {
+	return process.env.NODE_ENV === "development";
+}

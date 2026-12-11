@@ -125,8 +125,15 @@ const needsSetup =
 	(!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY);
 
 if (needsSetup) {
+	if (!forceSetup && !process.stdin.isTTY) {
+		console.error(
+			"Set BOT_TOKEN and OPENAI_API_KEY or GOOGLE_API_KEY before starting a headless instance.",
+		);
+		process.exit(1);
+	}
 	const { runSetupWizard } = await import("./src/wizard.ts");
-	await runSetupWizard();
+	await runSetupWizard({ startAfterSave: !forceSetup });
+	if (forceSetup) process.exit(0);
 	loadEnvIntoProcess();
 }
 
