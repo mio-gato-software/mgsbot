@@ -23,6 +23,7 @@ bun install          # Install dependencies
 bun run start        # Run the bot
 bun run dev          # Run the bot in watch mode
 bun test             # Run the test suite (tests/)
+bun run check:architecture # Check runtime imports and Bun pins
 bun run typecheck    # TypeScript type check (tsc --noEmit)
 bun run build        # Compile to a single executable (./mgsbot)
 bun run build:linux  # Cross-compile for Linux x64
@@ -86,6 +87,10 @@ src/
                                provider call, response send, episode promotion, background evaluation
   response-plan.ts           ← Pure marker parsing into a structured delivery plan
   background-tasks.ts        ← Recurring jobs, overlap protection, and shutdown draining
+  turn-stages.ts             ← Authorship-aware agenda routing and confirmed reply recording
+  turn-memory.ts             ← Shared observed and addressed turn preparation and memory effects
+  update-inbox.ts            ← SQLite admission journal for authorized Telegram updates
+  proactive-delivery.ts      ← Per-chat reservation shared by follow-ups and check-ins
   chat-update-queue.ts        ← Bounded per-chat FIFO queues with concurrent execution across chats
   update-processing.ts       ← Polling runner, deadlines, cancellation, and timeout replies
   operation-deadline.ts       ← Shared operation signals and retry-budget ownership
@@ -358,7 +363,7 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 - `FAL_IMAGE_MODEL`: fal.ai image model, `nano-banana-pro` (default), `gpt-image-2`, or `google/nano-banana-2.1` (text and reference-image edit endpoints)
 - `FAL_IMAGE_QUALITY`: fal.ai GPT Image 2 quality, `low`, `medium`, or `high` (default)
 - `FAL_IMAGE_TIMEOUT_MS`: fal.ai generation timeout in milliseconds (default: `300000`)
-- `SIMPLE_ASSISTANT_MODE`: Set `true` to disable personality, media processing, image gen, and memory
+- `SIMPLE_ASSISTANT_MODE`: Set `true` for text with up to ten recent messages per chat in RAM. This disables personality, multimedia, agenda, proactive sends, chat logging and durable conversational memory. The transport inbox, lookup budgets, operational state and backups remain active. Restart clears transient history and preserves existing character memory
 - `ENABLE_FOLLOW_UPS`: Set `true` to enable proactive follow-ups in DMs
 - `ENABLE_CHECK_INS`: Set `true` to enable proactive check-in messages in DMs (~2/week)
 - `CHECK_INS_PER_WEEK`: Number of check-in messages per week (default: `2`)

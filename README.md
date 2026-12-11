@@ -20,7 +20,7 @@ You'll need a Telegram bot token from [@BotFather](https://t.me/BotFather), your
 
 2. In `.env`, fill in `BOT_TOKEN`, `OWNER_USER_ID`, and either `OPENAI_API_KEY` or `GOOGLE_API_KEY`. For reminders at your local time, set `BOT_TIMEZONE` to your IANA timezone, such as `Europe/Madrid`. Leave `ALLOWED_GROUP_ID` blank for DM-only use.
 
-3. Install dependencies and start the bot with **Bun 1.4.2**.
+3. Install dependencies and start the bot with **Bun 1.4.2**. The development version is pinned in `.bun-version`. Run `bun run check:architecture` to verify the release and CI pins, image runtime support and static import graph.
 
    ```sh
    bun install --frozen-lockfile

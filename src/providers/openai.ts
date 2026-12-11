@@ -1,6 +1,6 @@
 import type OpenAI from "openai";
 import { getOpenAIClient, openaiReasoningConfig } from "../ai/openai-client.ts";
-import { describeImagePrompt } from "../ai/vision.ts";
+import { describeImagePrompt } from "../ai/vision-prompt.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";

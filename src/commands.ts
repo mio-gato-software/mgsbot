@@ -1,7 +1,7 @@
 import type { Bot } from "grammy";
 import { errorSummary } from "./alerts.ts";
 import { setBotOff } from "./bot-state.ts";
-import { isGroupChat } from "./conversation.ts";
+import { isGroupChat } from "./handlers/telegram-context.ts";
 import { log } from "./logger.ts";
 import {
 	decayConfidence,
@@ -11,6 +11,7 @@ import {
 	searchActiveSemanticFacts,
 	withChatLock,
 } from "./memory/index.ts";
+import { capabilities } from "./prompt/modes.ts";
 import {
 	CHAT_PROVIDER_NAMES,
 	findEnvCaseMismatches,
@@ -75,6 +76,7 @@ export function registerCommands(bot: Bot): void {
 	// /allowphotorequest — allow one photo request
 	// Usage: /allowphotorequest → activates for this DM; /allowphotorequest group → activates for the group
 	bot.command("allowphotorequest", async (ctx) => {
+		if (!capabilities.media) return;
 		if (isGroupChat(ctx)) return;
 
 		const arg = ctx.match?.toString().trim().toLowerCase();
@@ -130,11 +132,15 @@ export function registerCommands(bot: Bot): void {
 				"",
 				"/help — Mostrar esta lista de comandos",
 				"/provider — Ver o cambiar el proveedor de chat",
-				"/allowphotorequest — Permitir 1 foto bajo petición en este DM (o `/allowphotorequest group` para el grupo)",
 				"/on — Encender el bot",
 				"/off — Apagar el bot",
-				"/optimize — Optimizar memorias (decay de confianza)",
-				"/memories — Listar hechos permanentes, buscar (`/memories <texto>`) o retirar uno (`/memories forget <id>`)",
+				...(capabilities.durableMemory
+					? [
+							"/allowphotorequest — Permitir 1 foto bajo petición en este DM (o `/allowphotorequest group` para el grupo)",
+							"/optimize — Optimizar memorias (decay de confianza)",
+							"/memories — Listar hechos permanentes, buscar (`/memories <texto>`) o retirar uno (`/memories forget <id>`)",
+						]
+					: []),
 			].join("\n"),
 			{ parse_mode: "Markdown" },
 		);
@@ -170,6 +176,7 @@ export function registerCommands(bot: Bot): void {
 
 	// /optimize — decay confidence + report stats
 	bot.command("optimize", async (ctx) => {
+		if (!capabilities.durableMemory) return;
 		if (isGroupChat(ctx)) return;
 		await ctx.reply("Optimizando memorias...");
 		try {
@@ -184,6 +191,7 @@ export function registerCommands(bot: Bot): void {
 
 	// /memories — inspect active/permanent facts or soft-retire one (DM only, owner only)
 	bot.command("memories", async (ctx) => {
+		if (!capabilities.durableMemory) return;
 		if (isGroupChat(ctx)) return;
 		const raw = typeof ctx.match === "string" ? ctx.match.trim() : "";
 		const parts = raw.split(/\s+/).filter(Boolean);

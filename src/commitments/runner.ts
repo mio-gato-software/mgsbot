@@ -3,6 +3,7 @@ import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "../ai/core.ts";
 import { parseModelJson } from "../ai/model-json.ts";
 import { alertOwner, errorSummary } from "../alerts.ts";
+import { trackBackground } from "../background-tasks.ts";
 import { BOT_TZ } from "../bot-time.ts";
 import { logBotMessage } from "../chat-logger.ts";
 import { log } from "../logger.ts";
@@ -416,237 +417,313 @@ export interface RunnerServices {
 	isAllowed: (chatId: number) => boolean;
 }
 
-/** Durable claim before generation, durable send-intent before Telegram. An ambiguous
- * network outcome is never retried automatically: Telegram has no idempotency key. */
+// A tick only selects work. Waiting occurrences retain their original nextRunAt
+// until a worker is free. A later tick can use spare capacity during a slow report.
+const busyChats = new Map<string, Set<number>>();
+const MAX_WORKERS = 2;
+
+function needsWorker(
+	task: ScheduledTask,
+	now: number,
+	services: RunnerServices,
+) {
+	const occurrence = task.lastOccurrence;
+	if (occurrence && ["preparing", "sending"].includes(occurrence.status))
+		return now - occurrence.claimedAt >= LEASE_MS;
+	if (task.status !== "active") return false;
+	if (task.expiresAt < now) return true;
+	if (task.kind === "event_watch" && (task.checksMade ?? 0) >= MAX_WATCH_CHECKS)
+		return true;
+	if (task.nextRunAt === undefined) return task.schedule.frequency === "once";
+	if (task.nextRunAt > now) return false;
+	if (task.kind !== "event_watch" && now - task.nextRunAt > TASK_GRACE_MS)
+		return true;
+	return (
+		!services.isOff() &&
+		!services.isSleeping() &&
+		services.isAllowed(task.chatId)
+	);
+}
+
 export async function runScheduledTasks(
 	services: RunnerServices,
 ): Promise<void> {
+	const { tasks } = await services.store.read();
 	const now = services.now();
-	const { claims, interrupted } = await services.store.transaction((state) => {
-		const due: ScheduledTask[] = [];
-		const interrupted: string[] = [];
-		for (const task of state.tasks) {
-			const occurrence = task.lastOccurrence;
-			if (occurrence && ["preparing", "sending"].includes(occurrence.status)) {
-				if (now - occurrence.claimedAt < LEASE_MS) continue;
-				occurrence.status =
-					occurrence.status === "sending" ? "unknown" : "failed";
-				interrupted.push(task.id);
-			}
-			if (task.status !== "active") continue;
-			const watching = task.kind === "event_watch";
-			if (
-				watching &&
-				task.behaviorEvents?.some((event) =>
-					["sending", "sent", "unknown"].includes(event.status),
-				)
-			) {
-				// A crash can leave a durable send intent without a confirmed outcome.
-				for (const event of task.behaviorEvents) {
-					if (event.status === "sending") event.status = "unknown";
+	const queues = new Map<number, string[]>();
+	for (const task of tasks.sort(
+		(a, b) => (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity),
+	)) {
+		if (!needsWorker(task, now, services)) continue;
+		const queue = queues.get(task.chatId) ?? [];
+		queue.push(task.id);
+		queues.set(task.chatId, queue);
+	}
+	const key = services.store.path;
+	const busy = busyChats.get(key) ?? new Set<number>();
+	const workers: Promise<void>[] = [];
+	for (const [chat, ids] of queues) {
+		if (busy.size >= MAX_WORKERS) break;
+		if (busy.has(chat)) continue;
+		busy.add(chat);
+		busyChats.set(key, busy);
+		workers.push(
+			(async () => {
+				try {
+					for (const id of ids) await runOccurrence(services, id, chat);
+				} finally {
+					busy.delete(chat);
+					if (!busy.size) busyChats.delete(key);
 				}
-				task.status = "completed";
-				task.nextRunAt = undefined;
-				continue;
-			}
-			if (
-				task.expiresAt < now ||
-				(watching && (task.checksMade ?? 0) >= MAX_WATCH_CHECKS)
-			) {
-				task.status = "expired";
-				task.updatedAt = now;
-				continue;
-			}
-			if (task.nextRunAt === undefined) {
-				// A recurring task still owns its renewal window after its final occurrence.
-				if (task.schedule.frequency === "once") {
-					task.status =
-						task.lastOccurrence?.status === "sent" ? "completed" : "expired";
-					task.updatedAt = now;
-				}
-				continue;
-			}
-			if (task.nextRunAt > now) continue;
-			if (!watching && now - task.nextRunAt > TASK_GRACE_MS) {
-				task.lastOccurrence = {
-					dueAt: task.nextRunAt,
-					claimedAt: now,
-					status: "failed",
-				};
-				task.nextRunAt = nextOccurrence(
-					task.schedule,
-					now,
-					task.expiresAt,
-					task.timezone,
-				);
-				continue;
-			}
-			if (
-				services.isOff() ||
-				services.isSleeping() ||
-				!services.isAllowed(task.chatId)
+			})(),
+		);
+	}
+	const results = await Promise.allSettled(workers);
+	for (const result of results)
+		if (result.status === "rejected") throw result.reason;
+}
+
+async function runOccurrence(
+	services: RunnerServices,
+	id: string,
+	chatId: number,
+) {
+	let interrupted = false;
+	const attemptId = crypto.randomUUID();
+	const claimed = await services.store.transaction((state) => {
+		const now = services.now();
+		const task = state.tasks.find((t) => t.id === id && t.chatId === chatId);
+		if (!task) return;
+		const occurrence = task.lastOccurrence;
+		if (occurrence && ["preparing", "sending"].includes(occurrence.status)) {
+			if (now - occurrence.claimedAt < LEASE_MS) return;
+			occurrence.status =
+				occurrence.status === "sending" ? "unknown" : "failed";
+			interrupted = true;
+		}
+		if (task.status !== "active") return;
+		const watching = task.kind === "event_watch";
+		if (
+			watching &&
+			task.behaviorEvents?.some((event) =>
+				["sending", "sent", "unknown"].includes(event.status),
 			)
-				continue;
+		) {
+			// A crash can leave a durable send intent without a confirmed outcome.
+			for (const event of task.behaviorEvents) {
+				if (event.status === "sending") event.status = "unknown";
+			}
+			task.status = "completed";
+			task.nextRunAt = undefined;
+			return;
+		}
+		if (
+			task.expiresAt < now ||
+			(watching && (task.checksMade ?? 0) >= MAX_WATCH_CHECKS)
+		) {
+			task.status = "expired";
+			log.info("[agenda] expired=1");
+			task.updatedAt = now;
+			return;
+		}
+		if (task.nextRunAt === undefined) {
+			// A recurring task still owns its renewal window after its final occurrence.
+			if (task.schedule.frequency === "once") {
+				task.status =
+					task.lastOccurrence?.status === "sent" ? "completed" : "expired";
+				task.updatedAt = now;
+			}
+			return;
+		}
+		if (task.nextRunAt > now) return;
+		if (!watching && now - task.nextRunAt > TASK_GRACE_MS) {
+			log.info("[agenda] missed=1");
 			task.lastOccurrence = {
 				dueAt: task.nextRunAt,
 				claimedAt: now,
-				status: "preparing",
+				status: "failed",
 			};
-			if (watching) {
-				task.checksMade = (task.checksMade ?? 0) + 1;
-				task.nextRunAt = now + WATCH_RECHECK_MS;
-			} else {
-				task.nextRunAt = nextOccurrence(
-					task.schedule,
-					now,
-					task.expiresAt,
-					task.timezone,
-				);
-			}
-			due.push(structuredClone(task));
+			task.nextRunAt = nextOccurrence(
+				task.schedule,
+				now,
+				task.expiresAt,
+				task.timezone,
+			);
+			return;
 		}
-		return { claims: due, interrupted };
+		if (
+			services.isOff() ||
+			services.isSleeping() ||
+			!services.isAllowed(task.chatId)
+		)
+			return;
+		task.lastOccurrence = {
+			dueAt: task.nextRunAt,
+			claimedAt: now,
+			status: "preparing",
+			attemptId,
+		};
+		if (watching) {
+			task.checksMade = (task.checksMade ?? 0) + 1;
+			task.nextRunAt = now + WATCH_RECHECK_MS;
+		} else {
+			task.nextRunAt = nextOccurrence(
+				task.schedule,
+				now,
+				task.expiresAt,
+				task.timezone,
+			);
+		}
+
+		return structuredClone(task);
 	});
-	for (const id of interrupted)
-		await services
-			.alert(
+	if (interrupted)
+		trackBackground(
+			"agenda-recovery",
+			services.alert(
 				`Scheduled task ${id}: interrupted occurrence recovered without replay; check its recorded delivery status.`,
-			)
-			.catch(() => {});
-	for (const claimed of claims) {
-		let attempted = false;
-		try {
-			if (claimed.kind === "event_watch") {
-				if (!services.observeEvent || !services.behaviors)
-					throw new Error("Missing event observation service");
-				const observation = await services.observeEvent(claimed);
-				await services.behaviors(claimed, observation);
-				await services.store.transaction((state) => {
-					const watch = state.tasks.find((t) => t.id === claimed.id);
-					if (
-						watch?.lastOccurrence?.status !== "preparing" ||
-						watch.lastOccurrence.claimedAt !== claimed.lastOccurrence?.claimedAt
-					)
-						return;
-					watch.lastOccurrence.status = "checked";
-					watch.updatedAt = services.now();
-				});
-				continue;
-			}
-			const message = await services.generate(claimed);
+			),
+		);
+	if (!claimed?.lastOccurrence) return;
+	log.info(
+		`[agenda] startDelayMs=${Math.max(0, claimed.lastOccurrence.claimedAt - claimed.lastOccurrence.dueAt)}`,
+	);
+	let attempted = false;
+	try {
+		if (claimed.kind === "event_watch") {
+			if (!services.observeEvent || !services.behaviors)
+				throw new Error("Missing event observation service");
+			const observation = await services.observeEvent(claimed);
+			await services.behaviors(claimed, observation);
+			await services.store.transaction((state) => {
+				const watch = state.tasks.find((t) => t.id === claimed.id);
+				if (
+					watch?.lastOccurrence?.status !== "preparing" ||
+					watch.lastOccurrence.attemptId !== attemptId
+				)
+					return;
+				watch.lastOccurrence.status = "checked";
+				watch.updatedAt = services.now();
+			});
+			return;
+		}
+		const message = await services.generate(claimed);
+		if (
+			!message.text.trim() ||
+			message.text.length > MAX_SCHEDULED_REPORT_CHARS ||
+			(message.image && !message.image.length)
+		)
+			throw new Error("Invalid scheduled message");
+		const reserved = await services.store.transaction((state) => {
+			const task = state.tasks.find((t) => t.id === claimed.id);
 			if (
-				!message.text.trim() ||
-				message.text.length > MAX_SCHEDULED_REPORT_CHARS ||
-				(message.image && !message.image.length)
+				task?.status !== "active" ||
+				task.lastOccurrence?.status !== "preparing" ||
+				task.lastOccurrence.attemptId !== attemptId
 			)
-				throw new Error("Invalid scheduled message");
-			const sent = await services.store.transaction(async (state) => {
+				return false;
+			if (
+				services.isOff() ||
+				services.isSleeping() ||
+				!services.isAllowed(task.chatId) ||
+				services.now() > task.expiresAt ||
+				services.now() - task.lastOccurrence.dueAt > TASK_GRACE_MS
+			) {
+				task.lastOccurrence.status = "failed";
+				return false;
+			}
+			task.lastOccurrence.status = "sending";
+			// The committed send intent is the cancellation boundary.
+			return true;
+		});
+		if (!reserved) return;
+		attempted = true;
+		const photoId = await services.deliver(claimed.chatId, message);
+		const sent = await services.store.transaction((state) => {
+			const task = state.tasks.find((t) => t.id === claimed.id);
+			if (
+				task?.lastOccurrence?.attemptId !== attemptId ||
+				task.lastOccurrence.status !== "sending"
+			)
+				return false;
+			if (message.image && typeof photoId === "number")
+				rememberReportPhoto(task, photoId);
+			task.lastOccurrence.status = "sent";
+			task.lastMessage = message.text;
+			task.updatedAt = services.now();
+			if (task.status === "active" && task.nextRunAt === undefined)
+				task.status =
+					task.schedule.frequency === "once" ? "completed" : "active";
+			return true;
+		});
+		if (sent) {
+			try {
+				await services.record(claimed, message.text);
+			} catch {
+				log.warn("[agenda] Message delivered but history recording failed");
+			}
+			// Conditional effects have their own receipts. Their failures must not
+			// turn a successfully delivered report into an uncertain occurrence.
+			if (message.observation && services.behaviors)
+				await services
+					.behaviors(claimed, message.observation)
+					.catch(() =>
+						services
+							.alert(
+								`Conditional behaviors for task ${claimed.id} could not complete.`,
+							)
+							.catch(() => {}),
+					);
+		}
+	} catch (error) {
+		log.error("[agenda] Report execution failed:", error);
+		try {
+			const notify = await services.store.transaction((state) => {
 				const task = state.tasks.find((t) => t.id === claimed.id);
 				if (
-					task?.status !== "active" ||
-					task.lastOccurrence?.status !== "preparing" ||
-					task.lastOccurrence.dueAt !== claimed.lastOccurrence?.dueAt
+					!task?.lastOccurrence ||
+					task.lastOccurrence.attemptId !== attemptId ||
+					!["sending", "preparing"].includes(task.lastOccurrence.status)
 				)
-					return false;
+					return;
+				task.lastOccurrence.status = attempted ? "unknown" : "failed";
 				if (
-					services.isOff() ||
-					services.isSleeping() ||
-					!services.isAllowed(task.chatId) ||
-					services.now() > task.expiresAt ||
-					services.now() - task.lastOccurrence.dueAt > TASK_GRACE_MS
+					!attempted &&
+					task.kind !== "event_watch" &&
+					task.status === "active" &&
+					task.expiresAt >= services.now() &&
+					services.now() - task.lastOccurrence.dueAt <= TASK_GRACE_MS &&
+					task.reportImage !== undefined &&
+					task.reportImage?.delivery !== "image_only" &&
+					!services.isOff() &&
+					!services.isSleeping() &&
+					services.isAllowed(task.chatId)
 				) {
-					task.lastOccurrence.status = "failed";
-					return false;
+					return true;
 				}
-				task.lastOccurrence.status = "sending";
-				// Persist BEFORE invoking the irreversible external send, under the
-				// same lock as cancellation. The final transaction write is a receipt.
-				await services.store.persist(state);
-				attempted = true;
-				const photoId = await services.deliver(task.chatId, message);
-				if (message.image && typeof photoId === "number")
-					rememberReportPhoto(task, photoId);
-				task.lastOccurrence.status = "sent";
-				task.lastMessage = message.text;
-				task.updatedAt = services.now();
-				if (task.nextRunAt === undefined)
-					task.status =
-						task.schedule.frequency === "once" ? "completed" : "active";
-				return true;
 			});
-			if (sent) {
-				try {
-					await services.record(claimed, message.text);
-				} catch {
-					log.warn("[agenda] Message delivered but history recording failed");
-				}
-				// Conditional effects have their own receipts. Their failures must not
-				// turn a successfully delivered report into an uncertain occurrence.
-				if (message.observation && services.behaviors)
-					await services
-						.behaviors(claimed, message.observation)
-						.catch(() =>
-							services
-								.alert(
-									`Conditional behaviors for task ${claimed.id} could not complete.`,
-								)
-								.catch(() => {}),
-						);
-			}
-		} catch (error) {
-			log.error("[agenda] Report execution failed:", error);
-			try {
-				await services.store.transaction(async (state) => {
-					const task = state.tasks.find((t) => t.id === claimed.id);
-					if (
-						!task?.lastOccurrence ||
-						task.lastOccurrence.dueAt !== claimed.lastOccurrence?.dueAt ||
-						!["sending", "preparing"].includes(task.lastOccurrence.status)
-					)
-						return;
-					task.lastOccurrence.status = attempted ? "unknown" : "failed";
-					if (
-						!attempted &&
-						task.kind !== "event_watch" &&
-						task.status === "active" &&
-						task.expiresAt >= services.now() &&
-						services.now() - task.lastOccurrence.dueAt <= TASK_GRACE_MS &&
-						task.reportImage !== undefined &&
-						task.reportImage?.delivery !== "image_only" &&
-						!services.isOff() &&
-						!services.isSleeping() &&
-						services.isAllowed(task.chatId)
-					) {
-						await services.store.persist(state);
-						await services
-							.deliver(task.chatId, { text: researchFailureNotice(error) })
-							.catch((noticeError) =>
-								log.error(
-									"[agenda] Failure notice delivery failed:",
-									noticeError,
-								),
-							);
-					}
-				});
-			} catch {
-				log.warn("[agenda] Could not record delivery failure");
-			}
-			await services
-				.alert(
-					`Scheduled task ${claimed.id}: ${errorSummary(error)}. ${attempted ? "delivery outcome uncertain; not retried to avoid duplicate messages" : "could not generate or persist this occurrence"}.`,
-				)
-				.catch(() => {});
+			if (notify)
+				await services
+					.deliver(claimed.chatId, { text: researchFailureNotice(error) })
+					.catch((noticeError) =>
+						log.error("[agenda] Failure notice delivery failed:", noticeError),
+					);
+		} catch {
+			log.warn("[agenda] Could not record delivery failure");
 		}
+		await services
+			.alert(
+				`Scheduled task ${claimed.id}: ${errorSummary(error)}. ${attempted ? "delivery outcome uncertain; not retried to avoid duplicate messages" : "could not generate or persist this occurrence"}.`,
+			)
+			.catch(() => {});
 	}
 }
-
-export async function checkAndSendScheduledTasks(
+function createSchedulerServices(
 	api: Api,
 	isOff: () => boolean,
 	isSleeping: () => boolean,
-): Promise<void> {
-	if (!commitmentsEnabled()) return;
-	const services: RunnerServices = {
+): RunnerServices {
+	return {
 		store: commitments,
 		now: Date.now,
 		generate: generateScheduledDelivery,
@@ -669,12 +746,29 @@ export async function checkAndSendScheduledTasks(
 				});
 			});
 			await logBotMessage(task.chatId, message);
-			await drainPromotionSpool(task.chatId);
+			trackBackground("agenda-promotion", drainPromotionSpool(task.chatId));
 		},
 	};
-	await runScheduledTasks(services);
+}
+export async function checkAndSendScheduledTasks(
+	api: Api,
+	isOff: () => boolean,
+	isSleeping: () => boolean,
+) {
+	if (!commitmentsEnabled()) return;
+	trackBackground(
+		"agenda-workers",
+		runScheduledTasks(createSchedulerServices(api, isOff, isSleeping)),
+	);
+}
+export async function checkAndSendRenewals(
+	api: Api,
+	isOff: () => boolean,
+	isSleeping: () => boolean,
+) {
+	if (!commitmentsEnabled()) return;
 	await runRenewalNotices({
-		...services,
+		...createSchedulerServices(api, isOff, isSleeping),
 		deliver: (task, text) =>
 			api.sendMessage(task.chatId, text, {
 				reply_markup: renewalButtons(task),

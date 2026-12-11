@@ -15,6 +15,7 @@ import { log } from "./logger.ts";
 import { withPersistenceLock } from "./persistence-coordination.ts";
 import { HEARTBEAT_FILENAME } from "./runtime-health.ts";
 import { MEMORY_DIR, memoryPath } from "./runtime-paths.ts";
+import { INBOX_FILE } from "./update-inbox.ts";
 import { atomicWriteFile } from "./utils.ts";
 
 export const BACKUPS_DIR = memoryPath("backups");
@@ -22,6 +23,9 @@ const RETENTION_DAYS = 7;
 const BACKUP_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const MANIFEST = ".complete.json";
 const EXCLUDED_FILES = new Set([
+	// Restoring stale pending Telegram updates would repeat external effects.
+	INBOX_FILE,
+	`${INBOX_FILE}-journal`,
 	"embedding-cache.json",
 	"embedding-cache.sqlite",
 	"embedding-cache.sqlite-journal",

@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { botNow } from "./bot-time.ts";
 import { getBotName } from "./config.ts";
 import { log } from "./logger.ts";
+import { capabilities } from "./prompt/modes.ts";
 
 const LOGS_DIR = process.env.CHAT_LOG_DIR?.trim() || "./logs";
-const enabled = process.env.ENABLE_CHAT_LOG === "true";
+const enabled =
+	capabilities.durableMemory && process.env.ENABLE_CHAT_LOG === "true";
 
 const DEFAULT_RETENTION_DAYS = 30;
 const retentionDays = (() => {

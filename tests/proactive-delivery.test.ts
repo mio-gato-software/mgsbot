@@ -365,3 +365,84 @@ test("revoking the recipient while a follow-up is being generated prevents typin
 	expect(pulses).toBe(0);
 	expect(calls).toHaveLength(0);
 });
+
+for (const first of ["check-in", "follow-up"]) {
+	test(`a simultaneous follow-up wins a due check-in when ${first} starts first`, async () => {
+		await saveFollowUps([followUp()]);
+		await atomicWriteFile(
+			memoryPath("check-ins.json"),
+			JSON.stringify([
+				{
+					chatId,
+					weekStart: getWeekStart(now),
+					slots: [{ scheduledFor: now - 60000, status: "pending" }],
+					lastSentTimestamp: 0,
+					recentStrategies: [],
+				},
+			]),
+		);
+		const sent: string[] = [];
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const api = {
+			sendMessage: async (_: number, text: string) => {
+				sent.push(text);
+				entered.resolve();
+				await release.promise;
+				return { message_id: 1 };
+			},
+		} as unknown as Api;
+		const check = () =>
+			checkAndSendCheckIns(
+				api,
+				() => false,
+				() => false,
+				{ ...services, generate: async () => "check-in" },
+			);
+		const follow = () =>
+			checkAndSendFollowUps(
+				api,
+				() => false,
+				() => false,
+				services,
+			);
+		const jobs =
+			first === "check-in" ? [check(), follow()] : [follow(), check()];
+		try {
+			await entered.promise;
+			await jobs[first === "check-in" ? 0 : 1];
+			expect(sent).toEqual(["How was your appointment?"]);
+		} finally {
+			release.resolve();
+			await Promise.all(jobs);
+		}
+		const saved = JSON.parse(
+			await readFile(memoryPath("check-ins.json"), "utf8"),
+		);
+		expect((saved.data ?? saved)[0].lastSentTimestamp).toBe(0);
+	});
+}
+test("an unanswered check-in send shields the chat during recovery", async () => {
+	await saveFollowUps([followUp()]);
+	await atomicWriteFile(
+		memoryPath("check-ins.json"),
+		JSON.stringify([
+			{
+				chatId,
+				weekStart: getWeekStart(now),
+				slots: [{ scheduledFor: now - 60000, status: "sending" }],
+				lastSentTimestamp: now - 60000,
+				recentStrategies: [],
+			},
+		]),
+	);
+	const { api, calls } = apiWithFailure();
+	await checkAndSendFollowUps(
+		api,
+		() => false,
+		() => false,
+		services,
+	);
+	expect(calls).toHaveLength(0);
+	expect((await loadFollowUps())[0]?.status).toBe("pending");
+});

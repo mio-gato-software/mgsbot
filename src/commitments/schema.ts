@@ -52,6 +52,7 @@ export const behaviorSchema = behaviorInputSchema.extend({
 });
 export type ConditionalBehavior = z.infer<typeof behaviorSchema>;
 export const behaviorEventSchema = z.object({
+	attemptId: id.optional(),
 	behaviorId: id,
 	eventKey: z.string().min(1).max(200),
 	summary: text,
@@ -188,6 +189,7 @@ export const preferenceSchema = preferenceInputSchema.extend({
 	status: z.enum(["active", "cancelled"]),
 });
 const occurrenceSchema = z.object({
+	attemptId: id.optional(),
 	dueAt: z.number().finite(),
 	claimedAt: z.number().finite(),
 	status: z.enum([
@@ -233,6 +235,7 @@ export const taskSchema = taskInputSchema
 		renewalTermStartedAt: z.number().finite().optional(),
 		renewalNotice: z
 			.object({
+				attemptId: id.optional(),
 				forExpiresAt: z.number().finite(),
 				at: z.number().finite(),
 				status: z.enum(["sending", "sent", "unknown", "declined"]),

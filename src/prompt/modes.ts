@@ -3,7 +3,14 @@ import type { PromptContext, PromptModeFlags } from "./types.ts";
 export const isSimpleAssistantMode =
 	process.env.SIMPLE_ASSISTANT_MODE === "true";
 
-const fullAccessActive = process.env.FULL_ACCESS_MODE === "true";
+export const capabilities = Object.freeze({
+	media: !isSimpleAssistantMode,
+	durableMemory: !isSimpleAssistantMode,
+	proactive: !isSimpleAssistantMode,
+	agenda: !isSimpleAssistantMode,
+});
+const fullAccessActive =
+	capabilities.media && process.env.FULL_ACCESS_MODE === "true";
 const tutorActive = process.env.ENABLE_TUTOR_MODE === "true";
 
 export function isFullAccessActive(): boolean {

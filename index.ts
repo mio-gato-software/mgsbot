@@ -8,6 +8,7 @@ import {
 	formatProviderStartupSummary,
 	validateProviderConfiguration,
 } from "./src/provider-options.ts";
+import { requireImageRuntime } from "./src/runtime-check.ts";
 import { loadEnvIntoProcess, parseEnvFile } from "./src/utils.ts";
 
 // --- Load .env manually (compiled binaries may not auto-load it) ---
@@ -116,6 +117,8 @@ if (initProfile || showProfile || syncProfile || initRules || showRules) {
 	process.exit(0);
 }
 
+requireImageRuntime();
+
 // --- Setup wizard check (before any bot imports that need env vars) ---
 
 const forceSetup = process.argv.includes("--setup");
@@ -139,6 +142,7 @@ if (needsSetup) {
 
 // --- Bot imports (after env vars are confirmed present) ---
 
+const { capabilities } = await import("./src/prompt/modes.ts");
 const { isBrowserbaseEnabled } = await import("./src/web-content.ts");
 const { Bot } = await import("grammy");
 const { cancelActiveOperations } = await import("./src/operation-deadline.ts");
@@ -227,13 +231,15 @@ await initMemoryDirs();
 await runMemoryBackup();
 const { loadConfig } = await import("./src/config.ts");
 loadConfig();
-await initEmbeddingCache();
-await reembedStaleMemory().catch((err) => {
-	log.error("[reembed] Startup embedding migration failed:", err);
-});
-await initIdentities();
-await initFollowUps();
-await initPersonality();
+if (capabilities.durableMemory) {
+	await initEmbeddingCache();
+	await reembedStaleMemory().catch((err) => {
+		log.error("[reembed] Startup embedding migration failed:", err);
+	});
+	await initIdentities();
+	await initFollowUps();
+	await initPersonality();
+}
 
 // Register all message handlers
 registerHandlers(bot);
@@ -260,30 +266,33 @@ backgroundTasks.every(
 	},
 	true,
 );
-backgroundTasks.every("embedding-cache", 60_000, flushEmbeddingCache);
+if (capabilities.durableMemory)
+	backgroundTasks.every("embedding-cache", 60_000, flushEmbeddingCache);
 backgroundTasks.every("backup", 3_600_000, () => runMemoryBackup());
-backgroundTasks.every(
-	"promotion-retry",
-	3_600_000,
-	retrySpooledPromotions,
-	true,
-);
-backgroundTasks.every("confidence-decay", 3_600_000, decayConfidence, true);
-backgroundTasks.every(
-	"extraction-health",
-	3_600_000,
-	() => runExtractionHealthCheck(alertOwner),
-	true,
-);
-if (process.env.ENABLE_MEMORY_JANITOR !== "false") {
-	backgroundTasks.every("semantic-janitor", 3_600_000, runSemanticJanitor);
+if (capabilities.durableMemory) {
+	backgroundTasks.every(
+		"promotion-retry",
+		3_600_000,
+		retrySpooledPromotions,
+		true,
+	);
+	backgroundTasks.every("confidence-decay", 3_600_000, decayConfidence, true);
+	backgroundTasks.every(
+		"extraction-health",
+		3_600_000,
+		() => runExtractionHealthCheck(alertOwner),
+		true,
+	);
+	if (process.env.ENABLE_MEMORY_JANITOR !== "false") {
+		backgroundTasks.every("semantic-janitor", 3_600_000, runSemanticJanitor);
+	}
 }
-if (process.env.ENABLE_FOLLOW_UPS === "true") {
+if (capabilities.proactive && process.env.ENABLE_FOLLOW_UPS === "true") {
 	backgroundTasks.every("follow-ups", 60_000, () =>
 		checkAndSendFollowUps(bot.api, isBotOff, isSleepingHour),
 	);
 }
-if (process.env.ENABLE_CHECK_INS === "true") {
+if (capabilities.proactive && process.env.ENABLE_CHECK_INS === "true") {
 	const { initCheckIns, checkAndSendCheckIns } = await import(
 		"./src/check-ins.ts"
 	);
@@ -293,22 +302,30 @@ if (process.env.ENABLE_CHECK_INS === "true") {
 	);
 }
 
-if (process.env.ENABLE_COMMITMENTS !== "false") {
-	const { checkAndSendScheduledTasks } = await import(
+if (capabilities.agenda && process.env.ENABLE_COMMITMENTS !== "false") {
+	const { checkAndSendScheduledTasks, checkAndSendRenewals } = await import(
 		"./src/commitments/runner.ts"
+	);
+	const paused = () => health.isStopping() || isBotOff();
+	backgroundTasks.every(
+		"renewals",
+		30_000,
+		() => checkAndSendRenewals(bot.api, paused, isSleepingHour),
+		true,
 	);
 	backgroundTasks.every(
 		"scheduled-tasks",
 		30_000,
-		() => checkAndSendScheduledTasks(bot.api, isBotOff, isSleepingHour),
+		() => checkAndSendScheduledTasks(bot.api, paused, isSleepingHour),
 		true,
 	);
 }
 
 const { groupNews } = await import("./src/group-news.ts");
-backgroundTasks.every("group-news", 60_000, () =>
-	groupNews.tick(bot.api, isBotOff, isSleepingHour),
-);
+if (capabilities.proactive)
+	backgroundTasks.every("group-news", 60_000, () =>
+		groupNews.tick(bot.api, isBotOff, isSleepingHour),
+	);
 
 // --- Graceful shutdown ---
 
@@ -331,9 +348,9 @@ async function shutdown(signal: string, exitCode = 0): Promise<void> {
 	try {
 		await runner.stop();
 		await backgroundTasks.close();
-		await flushEmbeddingCache();
+		if (capabilities.durableMemory) await flushEmbeddingCache();
 		await removeRuntimeHeartbeat();
-		log.info("[shutdown] Embedding cache flushed. Goodbye.");
+		log.info("[shutdown] Background work drained. Goodbye.");
 		clearTimeout(watchdog);
 		process.exit(exitCode);
 	} catch (err) {

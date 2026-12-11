@@ -2,15 +2,23 @@
 // reply-context builders, passive group voice gating, and the group
 // turn classifier. Used by the core text handler plus the voice and
 // photo handler modules.
+
 import type { Context } from "grammy";
 import {
 	classifyEditIntent,
 	classifyGroupSocialIntent,
 } from "../ai/classifiers.ts";
 import { getBotName } from "../config.ts";
-import { isGroupChat } from "../conversation.ts";
 import { loadSensory } from "../memory/index.ts";
 import type { MentionType } from "../types.ts";
+import { getTelegramUserName, isGroupChat } from "./telegram-context.ts";
+
+export {
+	formatForwardedOrigin,
+	getTelegramUserName,
+	sanitizeBracketText,
+	wrapForwardedContent,
+} from "./telegram-context.ts";
 
 const groupVoiceContextEnabled =
 	process.env.ENABLE_GROUP_VOICE_CONTEXT !== "false";
@@ -47,76 +55,11 @@ export function buildGroupResponseOptions(input: {
 	};
 }
 
-// Strips brackets from user-supplied text before interpolation into
-// bracketed context strings like "[Image from ...]" so users can't
-// inject fake markers.
-export function sanitizeBracketText(text: string): string {
-	return text.replace(/[[\]]/g, "");
-}
-
 function readNonNegativeEnvNumber(name: string, fallback: number): number {
 	const raw = process.env[name];
 	if (!raw) return fallback;
 	const value = Number(raw);
 	return Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
-export function getTelegramUserName(user?: {
-	first_name?: string;
-	last_name?: string;
-	username?: string;
-}): string {
-	if (!user) return "Unknown";
-	if (user.first_name && user.last_name) {
-		return `${user.first_name} ${user.last_name}`;
-	}
-	return user.first_name ?? user.username ?? "Unknown";
-}
-
-export function formatForwardedOrigin(ctx: Context): string | undefined {
-	const origin = ctx.message?.forward_origin;
-	if (!origin) return undefined;
-	switch (origin.type) {
-		case "user":
-			return getTelegramUserName(origin.sender_user);
-		case "hidden_user":
-			return origin.sender_user_name || undefined;
-		case "chat":
-			return (
-				("title" in origin.sender_chat
-					? origin.sender_chat.title
-					: undefined) ??
-				origin.author_signature ??
-				undefined
-			);
-		case "channel":
-			return (
-				("title" in origin.chat ? origin.chat.title : undefined) ??
-				origin.author_signature ??
-				undefined
-			);
-		default:
-			return undefined;
-	}
-}
-
-/**
- * Label forwarded Telegram messages explicitly so neither the chat model nor
- * memory extraction mistakes the original author's text for the forwarder's own.
- */
-export function wrapForwardedContent(
-	ctx: Context,
-	forwarderName: string,
-	content: string,
-): string {
-	if (!ctx.message?.forward_origin) return content;
-	if (content.startsWith("[Forwarded message")) return content;
-	const safeForwarder = sanitizeBracketText(forwarderName);
-	const origin = formatForwardedOrigin(ctx);
-	const originLabel = origin
-		? ` originally from ${sanitizeBracketText(origin)}`
-		: "";
-	return `[Forwarded message${originLabel} — forwarded by ${safeForwarder}, NOT written by ${safeForwarder}]\n${content}`;
 }
 
 function getReplyMessageContent(ctx: Context): string | undefined {

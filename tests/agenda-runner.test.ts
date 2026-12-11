@@ -803,3 +803,73 @@ test("a failed image-only occurrence alerts the owner without sending text to th
 	expect(task?.lastOccurrence?.status).toBe("failed");
 	expect(task?.nextRunAt).toBe(localTime("2026-10-23", "07:00"));
 });
+
+test("a blocked report leaves later work unclaimed and an independent reminder can complete", async () => {
+	now = localTime("2026-10-22", "07:00");
+	await store.transaction((state) => {
+		const first = state.tasks[0];
+		if (!first) throw new Error("missing report");
+		state.tasks.push(
+			{ ...first, id: "waiting" },
+			{
+				...first,
+				id: "other",
+				kind: "reminder",
+				chatId: 88,
+				searchQuery: undefined,
+			},
+		);
+	});
+	const gate = Promise.withResolvers<void>();
+	const other = Promise.withResolvers<void>();
+	const started: string[] = [];
+	const active = runScheduledTasks({
+		...services,
+		generate: async (task) => {
+			started.push(task.id);
+			if (task.chatId === -99) await gate.promise;
+			return { text: task.id };
+		},
+		record: async (task) => {
+			if (task.id === "other") other.resolve();
+		},
+	});
+	try {
+		await other.promise;
+		await runScheduledTasks(services);
+		const tasks = (await store.read()).tasks;
+		expect(tasks[1]?.lastOccurrence).toBeUndefined();
+		expect(tasks[1]?.nextRunAt).toBe(now);
+		expect(tasks[2]?.lastOccurrence?.status).toBe("sent");
+		expect(delivered).toEqual(["other"]);
+		now += 61 * 60_000;
+	} finally {
+		gate.resolve();
+		await active;
+	}
+	expect(started).toHaveLength(2);
+	expect((await store.read()).tasks[1]?.lastOccurrence?.status).toBe("failed");
+});
+
+test("a Telegram send allows concurrent agenda changes and preserves cancellation and photo receipts", async () => {
+	now = localTime("2026-10-22", "07:00");
+	await runScheduledTasks({
+		...services,
+		generate: async () => ({ text: "Report", image: Buffer.from("image") }),
+		deliver: async () => {
+			await store.transaction((state) => {
+				const task = state.tasks[0];
+				if (!task) throw new Error("Missing task");
+				expect(task.lastOccurrence?.status).toBe("sending");
+				task.status = "cancelled";
+				task.instruction = "Edited while sending";
+			});
+			return 1234;
+		},
+	});
+	const task = (await store.read()).tasks[0];
+	expect(task?.status).toBe("cancelled");
+	expect(task?.instruction).toBe("Edited while sending");
+	expect(task?.lastOccurrence?.status).toBe("sent");
+	expect(task?.reportPhotoIds).toContain(1234);
+});

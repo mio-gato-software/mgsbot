@@ -19,6 +19,8 @@ import {
 import { drainPromotionSpool } from "./memory/promotion.ts";
 import { followUpsSchema } from "./memory/schemas.ts";
 import { readStore, writeStore } from "./memory/storage.ts";
+import { lastCheckIn, reserveProactive } from "./proactive-delivery.ts";
+import { capabilities } from "./prompt/modes.ts";
 import type { ChatMessage } from "./providers/types.ts";
 import { memoryPath } from "./runtime-paths.ts";
 import {
@@ -227,6 +229,31 @@ function isCurrentOwnerChat(chatId: number): boolean {
 	);
 }
 
+function nextDue(all: FollowUp[], now: number) {
+	if (
+		getSendsToday(all, now) >= MAX_SENDS_PER_DAY ||
+		now - getLastSendTime(all) < COOLDOWN_BETWEEN_SENDS_MS
+	)
+		return;
+	return all.find(
+		(fu) =>
+			fu.status === "pending" &&
+			fu.scheduledFor <= now &&
+			now - fu.scheduledFor <= EXPIRATION_MS &&
+			(fu.nextAttemptAt ?? 0) <= now &&
+			isCurrentOwnerChat(fu.chatId),
+	);
+}
+
+export async function deferCheckIn(chatId: number, now: number) {
+	const all = await loadFollowUps();
+	return (
+		getSendsToday(all, now) > 0 ||
+		(process.env.ENABLE_FOLLOW_UPS === "true" &&
+			nextDue(all, now)?.chatId === chatId)
+	);
+}
+
 let followUpTickRunning = false;
 
 export async function checkAndSendFollowUps(
@@ -249,33 +276,22 @@ export async function checkAndSendFollowUps(
 		!isBotOff() &&
 		!isSleepingHour() &&
 		isReasonableHour(clock());
-	if (followUpTickRunning || !allowed()) return;
+	if (!capabilities.proactive || followUpTickRunning || !allowed()) return;
 	followUpTickRunning = true;
 	try {
 		const followUp = await withFollowUpsLock(async () => {
 			const all = await loadFollowUps();
 			const now = clock();
 			if (expireStaleFollowUps(all, now)) await saveFollowUps(all);
-			if (
-				getSendsToday(all, now) >= MAX_SENDS_PER_DAY ||
-				now - getLastSendTime(all) < COOLDOWN_BETWEEN_SENDS_MS
-			)
-				return;
-			return all.find(
-				(fu) =>
-					fu.status === "pending" &&
-					fu.scheduledFor <= now &&
-					(fu.nextAttemptAt ?? 0) <= now &&
-					isCurrentOwnerChat(fu.chatId),
-			);
+			return nextDue(all, now);
 		});
 		if (!followUp) return;
 
-		const update = (change: (current: FollowUp) => boolean) =>
+		const update = (change: (current: FollowUp, all: FollowUp[]) => boolean) =>
 			withFollowUpsLock(async () => {
 				const all = await loadFollowUps();
 				const current = all.find((entry) => entry.id === followUp.id);
-				if (!current || !change(current)) return false;
+				if (!current || !change(current, all)) return false;
 				await saveFollowUps(all);
 				return true;
 			});
@@ -315,6 +331,7 @@ export async function checkAndSendFollowUps(
 			return;
 		}
 
+		let release: (() => boolean) | undefined;
 		let reservation: number | undefined;
 		let message: string;
 		try {
@@ -322,6 +339,12 @@ export async function checkAndSendFollowUps(
 			if (!message.trim()) throw new Error("Empty follow-up");
 			if (!allowed() || !isCurrentOwnerChat(followUp.chatId)) return;
 			await dependencies.pulse(api, followUp.chatId);
+			release = reserveProactive(followUp.chatId);
+			if (
+				!release ||
+				clock() - (await lastCheckIn(followUp.chatId)) < ACTIVE_CONVERSATION_MS
+			)
+				return;
 			if (
 				!allowed() ||
 				!isCurrentOwnerChat(followUp.chatId) ||
@@ -331,7 +354,9 @@ export async function checkAndSendFollowUps(
 				return;
 
 			const attemptedAt = clock();
-			const reserved = await update((current) => {
+			const reserved = await update((current, all) => {
+				if (!allowed() || nextDue(all, clock())?.id !== current.id)
+					return false;
 				if (
 					current.status !== "pending" ||
 					current.attempts !== followUp.attempts
@@ -391,6 +416,8 @@ export async function checkAndSendFollowUps(
 				retry(current);
 				return true;
 			});
+		} finally {
+			release?.();
 		}
 	} finally {
 		followUpTickRunning = false;

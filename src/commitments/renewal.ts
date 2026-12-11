@@ -45,9 +45,14 @@ export async function runRenewalNotices(
 ): Promise<void> {
 	const tasks = (await services.store.read()).tasks;
 	for (const candidate of tasks) {
-		let sent: { task: ScheduledTask; text: string } | undefined;
-		let failed = false;
-		await services.store.transaction(async (state) => {
+		if (
+			candidate.status !== "active" ||
+			!candidate.renewalReminderDays ||
+			candidate.renewalNotice?.forExpiresAt === candidate.expiresAt
+		)
+			continue;
+		const attemptId = crypto.randomUUID();
+		const notice = await services.store.transaction((state) => {
 			const task = state.tasks.find((t) => t.id === candidate.id);
 			const now = services.now();
 			if (
@@ -71,19 +76,26 @@ export async function runRenewalNotices(
 				return;
 			const text = `La tarea «${task.instruction.slice(0, 180)}» vence el ${displayTime(task.expiresAt, task.timezone)}. ¿Quieren renovarla? Pueden elegir abajo o pedirme renovar esta tarea por otro número de días, hasta un mes calendario desde la confirmación. Sin confirmación, vencerá en la fecha indicada.`;
 			task.renewalNotice = {
+				attemptId,
 				forExpiresAt: task.expiresAt,
 				at: now,
 				status: "sending",
 			};
-			await services.store.persist(state);
-			try {
-				await services.deliver(task, text);
-				task.renewalNotice.status = "sent";
-				sent = { task: structuredClone(task), text };
-			} catch {
-				task.renewalNotice.status = "unknown";
-				failed = true;
-			}
+			return { task: structuredClone(task), text };
+		});
+		if (!notice) continue;
+		let failed = false;
+		try {
+			await services.deliver(notice.task, notice.text);
+		} catch {
+			failed = true;
+		}
+		await services.store.transaction((state) => {
+			const current = state.tasks.find(
+				(t) => t.id === candidate.id,
+			)?.renewalNotice;
+			if (current?.status === "sending" && current.attemptId === attemptId)
+				current.status = failed ? "unknown" : "sent";
 		});
 		if (failed)
 			await services
@@ -91,7 +103,8 @@ export async function runRenewalNotices(
 					`Renewal notice for task ${candidate.id}: delivery uncertain; not retried.`,
 				)
 				.catch(() => {});
-		if (sent) await services.record(sent.task, sent.text).catch(() => {});
+		if (!failed)
+			await services.record(notice.task, notice.text).catch(() => {});
 	}
 }
 

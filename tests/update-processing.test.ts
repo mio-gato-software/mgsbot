@@ -320,3 +320,112 @@ test("the heartbeat and shutdown cleanup use the instance memory directory", asy
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("polling advances only after admission and shutdown leaves the next turn for restart", async () => {
+	const events: number[] = [];
+	const first = Promise.withResolvers<void>();
+	const queued = Promise.withResolvers<void>();
+	const stop = Promise.withResolvers<void>();
+	const replayed = Promise.withResolvers<void>();
+	const batch = [update(901, 100, "first"), update(902, 100, "second")];
+	function start(restart: boolean) {
+		const bot = botFixture();
+		const health = new RuntimeHealth();
+		let delivered = false;
+		bot.api.config.use(async (_prev, method, payload, signal) => {
+			if (method !== "getUpdates") throw new Error("Unexpected request");
+			if (!restart && !delivered) {
+				delivered = true;
+				return { ok: true, result: batch } as never;
+			}
+			if ((payload as { offset?: number }).offset === 903) queued.resolve();
+			return new Promise((resolve) => {
+				const finish = () => resolve({ ok: true, result: [] } as never);
+				if (signal?.aborted) finish();
+				else signal?.addEventListener("abort", finish, { once: true });
+			});
+		});
+		registerUpdateProcessing(bot, health);
+		bot.on("message:text", async (ctx) => {
+			events.push(ctx.update.update_id);
+			if (restart) replayed.resolve();
+			else {
+				first.resolve();
+				await stop.promise;
+			}
+		});
+		return { health, runner: startBotRunner(bot, health) };
+	}
+	const original = start(false);
+	await Promise.all([first.promise, queued.promise]);
+	original.health.stopAccepting();
+	stop.resolve();
+	await original.runner.stop();
+	expect(events).toEqual([901]);
+	const resumed = start(true);
+	await replayed.promise;
+	await resumed.runner.stop();
+	expect(events).toEqual([901, 902]);
+});
+
+test("a failed inbox batch rolls back, interrupted work is suppressed and permissions are rechecked", async () => {
+	const { UpdateInbox } = await import("../src/update-inbox.ts");
+	const { memoryPath } = await import("../src/runtime-paths.ts");
+	const path = memoryPath("isolated-inbox.sqlite");
+	const batch = [
+		update(5, 100, "first"),
+		update(6, 100, "second"),
+		update(7, 101, "revoked"),
+	];
+	const inbox = new UpdateInbox(1, path);
+	expect(() =>
+		inbox.admit(batch, (u) => {
+			if (u.update_id === 6) throw new Error("fail batch");
+			return true;
+		}),
+	).toThrow("fail batch");
+	expect(inbox.recover(() => true).pending).toEqual([]);
+	inbox.admit(batch, () => true);
+	expect(inbox.start(5)).toBe(true);
+	inbox.close();
+	const reopened = new UpdateInbox(1, path);
+	expect(reopened.recover((u) => u.message?.chat.id === 100)).toEqual({
+		interrupted: 1,
+		pending: batch.slice(1, 2),
+	});
+	reopened.admit(batch, () => true);
+	expect(reopened.start(5)).toBe(false);
+	expect(reopened.start(7)).toBe(false);
+	expect(reopened.start(6)).toBe(true);
+	reopened.close();
+});
+
+test("a process exit after admission only replays untouched updates", async () => {
+	const { UpdateInbox } = await import("../src/update-inbox.ts");
+	const { memoryPath } = await import("../src/runtime-paths.ts");
+	const path = memoryPath("crash-inbox.sqlite");
+	const batch = [update(41, 100, "started"), update(42, 100, "queued")];
+	const child = Bun.spawnSync(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`
+ import {UpdateInbox} from "./src/update-inbox.ts";
+ const inbox=new UpdateInbox(42,${JSON.stringify(path)});
+ inbox.admit(${JSON.stringify(batch)},()=>true);
+ if(inbox.start(41))process.exit(21);
+ `,
+		],
+		{ timeout: 3000, stdout: "pipe", stderr: "pipe" },
+	);
+	expect(child.exitCode).toBe(21);
+	const reopened = new UpdateInbox(42, path);
+	try {
+		const recovered = reopened.recover(() => true);
+		expect(recovered.interrupted).toBe(1);
+		expect(recovered.pending).toEqual(batch.slice(1));
+	} finally {
+		reopened.close();
+	}
+});

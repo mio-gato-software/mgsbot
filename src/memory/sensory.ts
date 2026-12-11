@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { capabilities } from "../prompt/modes.ts";
 import { memoryPath } from "../runtime-paths.ts";
 import type { ConversationMessage, SensoryBuffer } from "../types.ts";
 import { isFileNotFound } from "../utils.ts";
@@ -33,7 +34,22 @@ function rememberLastUserMessage(buffer: SensoryBuffer): void {
 	}
 }
 
+const transient = new Map<number, SensoryBuffer>();
 export async function loadSensory(chatId: number): Promise<SensoryBuffer> {
+	if (!capabilities.durableMemory) {
+		const previous = transient.get(chatId);
+		if (
+			previous &&
+			Date.now() - previous.lastActivity <= INACTIVITY_THRESHOLD_MS
+		)
+			return structuredClone(previous);
+		return {
+			chatId,
+			messages: [],
+			lastActivity: Date.now(),
+			messageCountSincePromotion: 0,
+		};
+	}
 	try {
 		const data = await readFile(sensoryPath(chatId), "utf-8");
 		const buffer = sensorySchema.parse(unwrapVersioned(JSON.parse(data)));
@@ -102,6 +118,10 @@ export async function persistInactivityWipe(chatId: number): Promise<void> {
 export async function saveSensory(buffer: SensoryBuffer): Promise<void> {
 	rememberLastUserMessage(buffer);
 	buffer.lastActivity = Date.now();
+	if (!capabilities.durableMemory) {
+		transient.set(buffer.chatId, structuredClone(buffer));
+		return;
+	}
 	buffer.schemaVersion = CURRENT_SCHEMA_VERSION;
 	await writeStore(sensoryPath(buffer.chatId), buffer, sensorySchema);
 }
@@ -143,6 +163,11 @@ export async function addMessageToSensory(
 
 	let overflow: ConversationMessage[] | null = null;
 
+	if (!capabilities.durableMemory) {
+		buffer.messages = buffer.messages.slice(-SENSORY_MAX_MESSAGES);
+		await saveSensory(buffer);
+		return null;
+	}
 	if (buffer.messages.length > SENSORY_MAX_MESSAGES) {
 		const splitCount = findOverflowSplitCount(buffer.messages);
 		overflow = buffer.messages.slice(0, splitCount);

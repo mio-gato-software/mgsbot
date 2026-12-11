@@ -1,4 +1,4 @@
-import { describeImagePrompt } from "../ai/vision.ts";
+import { describeImagePrompt } from "../ai/vision-prompt.ts";
 import { log } from "../logger.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import {

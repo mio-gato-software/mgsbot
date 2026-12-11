@@ -721,3 +721,20 @@ test("creative rendering receives verified facts, honors output modality and doe
 		creativeConcept: "Felicitación",
 	});
 });
+
+test("a second evaluation during Telegram delivery leaves the live receipt intact", async () => {
+	await runTaskBehaviors(task, observation(), {
+		...services,
+		deliver: async () => {
+			await runTaskBehaviors(task, observation(), services);
+			await store.transaction((state) => {
+				const t = state.tasks[0];
+				if (t) t.status = "cancelled";
+			});
+		},
+	});
+	const current = (await store.read()).tasks[0];
+	expect(current?.status).toBe("cancelled");
+	expect(current?.behaviorEvents?.[0]?.status).toBe("sent");
+	expect(delivered).toHaveLength(0);
+});

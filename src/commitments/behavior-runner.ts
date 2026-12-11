@@ -71,6 +71,8 @@ function eligible(
 	);
 }
 
+const sending = new Set<string>();
+
 /** Each behavior effect has a durable claim and send intent, independently of
  * the parent report. Generation failures can retry within limits; uncertain
  * Telegram outcomes can never retry automatically. */
@@ -118,6 +120,7 @@ export async function runTaskBehaviors(
 				continue;
 			}
 			for (const event of result.events) {
+				const attemptId = crypto.randomUUID();
 				const claimedAt = await services.store.transaction((state) => {
 					const current = state.tasks.find((t) => t.id === task.id);
 					if (!eligible(current, task, behavior, services)) return;
@@ -147,13 +150,14 @@ export async function runTaskBehaviors(
 							(e) =>
 								e.behaviorId === behavior.id &&
 								e.eventKey !== event.key &&
-								e.status === "preparing" &&
+								(e.status === "preparing" || e.status === "sending") &&
 								now - e.updatedAt < PREPARATION_LEASE_MS,
 						)
 					)
 						return;
 					if (existing?.status === "sending") {
-						existing.status = "unknown";
+						if (!existing.attemptId || !sending.has(existing.attemptId))
+							existing.status = "unknown";
 						return;
 					}
 					if (
@@ -175,10 +179,12 @@ export async function runTaskBehaviors(
 					if (!existing && current.behaviorEvents.length >= 500) return;
 					if (existing) {
 						existing.status = "preparing";
+						existing.attemptId = attemptId;
 						existing.updatedAt = now;
 						existing.attempts.push(now);
 					} else
 						current.behaviorEvents.push({
+							attemptId,
 							behaviorId: behavior.id,
 							eventKey: event.key,
 							summary: event.summary,
@@ -218,14 +224,15 @@ export async function runTaskBehaviors(
 						(behavior.output === "image" && !message.image?.length)
 					)
 						throw new Error("Invalid conditional output");
-					const sent = await services.store.transaction(async (state) => {
+					sending.add(attemptId);
+					const reserved = await services.store.transaction((state) => {
 						const current = state.tasks.find((t) => t.id === task.id);
 						const receipt = current?.behaviorEvents?.find(
 							(e) => e.behaviorId === behavior.id && e.eventKey === event.key,
 						);
 						if (
 							receipt?.status !== "preparing" ||
-							receipt.updatedAt !== claimedAt
+							receipt.attemptId !== attemptId
 						)
 							return false;
 						if (
@@ -242,11 +249,19 @@ export async function runTaskBehaviors(
 						receipt.imageDigest = message.image
 							? createHash("sha256").update(message.image).digest("hex")
 							: undefined;
-						await services.store.persist(state);
-						attempted = true;
-						await services.deliver(task.chatId, message);
+						return true;
+					});
+					if (!reserved) continue;
+					attempted = true;
+					await services.deliver(task.chatId, message);
+					const sent = await services.store.transaction((state) => {
+						const current = state.tasks.find((t) => t.id === task.id);
+						const receipt = current?.behaviorEvents?.find(
+							(e) => e.attemptId === attemptId,
+						);
+						if (!current || receipt?.status !== "sending") return false;
 						receipt.status = "sent";
-						if (current.kind === "event_watch") {
+						if (current.kind === "event_watch" && current.status === "active") {
 							current.status = "completed";
 							current.nextRunAt = undefined;
 						}
@@ -269,7 +284,10 @@ export async function runTaskBehaviors(
 						const receipt = affectedTask?.behaviorEvents?.find(
 							(e) => e.behaviorId === behavior.id && e.eventKey === event.key,
 						);
-						if (receipt && receipt.updatedAt === claimedAt) {
+						if (
+							receipt?.attemptId === attemptId &&
+							receipt.status === (attempted ? "sending" : "preparing")
+						) {
 							receipt.status = attempted ? "unknown" : "failed";
 							if (
 								attempted &&
@@ -287,6 +305,8 @@ export async function runTaskBehaviors(
 							`Conditional behavior ${behavior.id}: ${attempted ? "delivery uncertain; not retried" : "generation failed; report delivery unaffected"}.`,
 						)
 						.catch(() => {});
+				} finally {
+					sending.delete(attemptId);
 				}
 			}
 		} catch (error) {
