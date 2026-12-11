@@ -247,7 +247,8 @@ test("weather uses the shared lookup flow with web disabled, preserving personal
 	const messages = [
 		{
 			role: "user" as const,
-			content: "¿Cómo estará esta noche en San Pedro?",
+			content:
+				"¿Van a atrasar el concierto de esta noche en San Pedro por la lluvia?",
 			mediaAttachment: { data: "image", mimeType: "image/jpeg" },
 		},
 	];
@@ -271,14 +272,19 @@ test("weather uses the shared lookup flow with web disabled, preserving personal
 				return '[WEATHER_LOOKUP]{"location":"San Pedro de Macorís","period":"night","notice":"Déjame mirar."}[/WEATHER_LOOKUP]';
 			expect(input.at(-1)?.content).toContain('"temperature":27');
 			expect(system).toContain("never substitute the ambient weather");
+			expect(system).toContain(
+				"A rain forecast, even a severe one, cannot establish the likelihood",
+			);
 			events.push("answer");
-			return "En San Pedro se esperan unos 27 °C esta noche.";
+			return "En San Pedro se esperan unos 27 °C esta noche. No pude verificar si el concierto se atrasará.";
 		},
 	});
 	expect(result).toContain("En San Pedro");
 	expect(calls).toBe(2);
 	expect(events).toEqual(["notice", "lookup", "answer"]);
-	expect(messages[0]?.content).toBe("¿Cómo estará esta noche en San Pedro?");
+	expect(messages[0]?.content).toBe(
+		"¿Van a atrasar el concierto de esta noche en San Pedro por la lluvia?",
+	);
 });
 
 test("invalid, mixed and disabled weather requests cannot run or leak repeated control blocks", async () => {

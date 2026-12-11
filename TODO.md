@@ -29,13 +29,6 @@ Living document. Rules:
 - **Size:** Medium; the shared evaluation and receipt infrastructure is available.
 - Added 2026-11-07.
 
-### Avoid inferring event delays from city weather alone
-
-- **Why:** a live model test correctly distinguished the event schedule from hourly forecasts, but separately described a delay as very likely based only on city rain forecasts. Weather evidence alone does not establish an operational decision or its probability.
-- **What to do:** tighten generation guidance and evaluate event-weather answers against unsupported delay/cancellation predictions. Require event-specific evidence for those claims; retain ordinary descriptions of forecast rain risk. Keep live evaluation traces private.
-- **Size:** Small.
-- Added 2026-10-23.
-
 ### Evaluate adaptive personality against actual conversation quality
 
 - **Why:** earlier adaptive updates could saturate traits and learn from interactions between other people. The implementation now requires direct, verbatim user evidence, uses bounded smoothing with 30-day half-life toward neutral, and keeps configured identity/context above adaptive tendencies. Unit tests establish these mechanics, not whether responses feel noticeably better. Keep any evaluation conversations and deployment-specific results private.
