@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import { downloadFalAsset } from "../fal-download.ts";
 import { log } from "../logger.ts";
 import { requestSignal } from "../operation-deadline.ts";
@@ -10,6 +9,7 @@ import {
 } from "../provider-options.ts";
 import { withRetry } from "../utils.ts";
 import { characterReferencePrompt, userImageEditPrompt } from "./prompts.ts";
+import { readImageReference } from "./reference.ts";
 import {
 	gptReportCanvas,
 	type ImageGenerationOptions,
@@ -106,12 +106,11 @@ export class FalImageProvider implements ImageProvider {
 		let endpoint: string;
 
 		if (referenceImagePath) {
-			const ext = referenceImagePath.split(".").pop() ?? "jpg";
-			const mimeType = ext === "png" ? "image/png" : "image/jpeg";
-			const base64Data = fs.readFileSync(referenceImagePath, {
-				encoding: "base64",
-			});
-			body.image_urls = [`data:${mimeType};base64,${base64Data}`];
+			const image = await readImageReference(referenceImagePath);
+			const base64Data = Buffer.from(await image.arrayBuffer()).toString(
+				"base64",
+			);
+			body.image_urls = [`data:${image.type};base64,${base64Data}`];
 			endpoint = `https://fal.run/${model.editEndpoint}`;
 		} else {
 			endpoint = `https://fal.run/${model.textEndpoint}`;

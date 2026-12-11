@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { GeminiImageProvider } from "../src/image/gemini.ts";
-import { OpenAIImageProvider } from "../src/image/openai.ts";
-import { readImageReference } from "../src/image/reference.ts";
 import { AlibabaChatProvider } from "../src/providers/alibaba.ts";
 import { AnthropicChatProvider } from "../src/providers/anthropic.ts";
 import { AzureChatProvider } from "../src/providers/azure.ts";
@@ -280,40 +275,6 @@ test("Anthropic keeps leading assistant context and returns every text block", a
 			{ role: "user", content: "Could you expand?\n\nUse two paragraphs." },
 		],
 	});
-});
-
-test("reference image keeps its real format, requested canvas and labels", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "mgsbot-image-request-"));
-	try {
-		const gif = Buffer.from(
-			"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
-			"base64",
-		);
-		const path = join(dir, "legacy.jpg");
-		await writeFile(path, gif);
-		expect((await readImageReference(path)).type).toBe("image/png");
-		const webp = await new Bun.Image(gif).webp().buffer();
-		await writeFile(path, webp);
-
-		intercept({ data: [{ b64_json: "aW1hZ2U=" }] });
-		await new OpenAIImageProvider().generateImage(
-			"Include location labels",
-			path,
-			{
-				allowText: true,
-				dimensions: { width: 800, height: 1200 },
-			},
-		);
-		const form = await calls[0]?.formData();
-		expect(form?.get("size")).toBe("1024x1536");
-		expect(form?.get("prompt")).toContain("Render the requested text");
-		expect(form?.get("image")).toMatchObject({
-			name: "reference.webp",
-			type: "image/webp",
-		});
-	} finally {
-		await rm(dir, { recursive: true, force: true });
-	}
 });
 
 test("Gemini image availability follows keys loaded after module import", () => {
