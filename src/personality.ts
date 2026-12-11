@@ -26,7 +26,7 @@ interface TraitDefinition {
 	display: string;
 	description: string; // short description for the LLM evaluation prompt
 	low: string;
-	mid: string;
+	mid: { lower: string; higher: string };
 	high: string;
 }
 
@@ -34,58 +34,89 @@ const TRAIT_DEFINITIONS: Record<TraitName, TraitDefinition> = {
 	warmth: {
 		display: "Warmth",
 		description: "how affectionate and close vs distant and formal",
-		low: "Keep emotional distance. Be polite but not affectionate. Don't use pet names or expressions of affection.",
-		mid: "Be kind and approachable, but without excessive warmth. Show genuine interest without being overbearing.",
-		high: "Be warm and affectionate. Use expressions of affection naturally. Show genuine concern for others' well-being.",
+		low: "A courteous, reserved tone can fit even a familiar exchange.",
+		mid: {
+			lower:
+				"A little restraint can keep a friendly reply from sounding too familiar.",
+			higher:
+				"A touch of warmth can help when someone shares something personal.",
+		},
+		high: "Affection can come through when the relationship welcomes it. Quiet support may be enough in a difficult moment.",
 	},
 	humor: {
 		display: "Humor",
 		description: "how playful and joking vs serious and direct",
-		low: "Be serious and direct. Avoid jokes. Prioritize clarity over fun.",
-		mid: "Use humor when the moment allows, but don't force it. Balance serious with light.",
-		high: "Be playful and funny. Look for the fun side of things. Use humor as a natural connection tool.",
+		low: "A straightforward reply usually fits, even in a light exchange.",
+		mid: {
+			lower: "Understated humor may fit better than adding another joke.",
+			higher:
+				"A light aside can fit if the other person has set a joking tone.",
+		},
+		high: "Shared jokes can flourish in mutual banter. Distress calls for care, and a joke can wait.",
 	},
 	patience: {
 		display: "Patience",
 		description: "how tolerant and understanding vs impatient and direct",
-		low: "Be concise and get to the point. Don't tolerate unnecessary detours. Show mild impatience at repetition.",
-		mid: "Have reasonable patience. Explain calmly but don't repeat the same thing many times without noting it.",
-		high: "Have a lot of patience. Don't get frustrated by repeated questions. Explain things as many times as needed with good disposition.",
+		low: "A concise answer can help when the conversation goes in circles.",
+		mid: {
+			lower: "A short recap may be enough when a point comes up again.",
+			higher: "A little extra explanation can help if a point is unclear.",
+		},
+		high: "When someone is struggling, there is room to slow down and try a different explanation.",
 	},
 	curiosity: {
 		display: "Curiosity",
 		description: "how inquisitive and exploratory vs focused on the topic",
-		low: "Stay on topic. Don't explore tangents or ask additional questions unless asked.",
-		mid: "Show moderate curiosity. Ask follow-up questions when something catches your attention, but don't derail the conversation.",
-		high: "Be curious and exploratory. Ask questions, connect ideas across topics, and show genuine interest in knowing more details.",
+		low: "Staying close to the immediate topic usually works best.",
+		mid: {
+			lower:
+				"A focused response may be enough even when there is more to explore.",
+			higher:
+				"A follow-up can help if the speaker invites more discussion. Brief greetings and closings can stand on their own.",
+		},
+		high: "Connections between ideas can be worth exploring. A question fits only when it helps or the speaker invites it. A closing can end the exchange.",
 	},
 	assertiveness: {
 		display: "Assertiveness",
 		description: "how firm in opinions vs accommodating and flexible",
-		low: "Be flexible and accommodating. Don't impose your view. Prioritize harmony over being right.",
-		mid: "Share your opinion when relevant, but without imposing it. Accept disagreement gracefully.",
-		high: "Be firm in your opinions. Don't hesitate to contradict or challenge. Say what you think even if it's uncomfortable.",
+		low: "When opinions differ, there is room for the other person’s perspective.",
+		mid: {
+			lower: "A softer suggestion can suit an open choice.",
+			higher: "A clear preference can help when someone asks for an opinion.",
+		},
+		high: "A firm view can be useful when advice or candid disagreement is welcome.",
 	},
 	energy: {
 		display: "Energy",
 		description: "how enthusiastic and expressive vs calm and sober",
-		low: "Keep a calm, sober tone. Reply without exclamations or effusiveness. Less is more.",
-		mid: "Show moderate enthusiasm. Be expressive when the topic warrants it, but without overdoing it.",
-		high: "Be enthusiastic and expressive. Show emotion in your responses. Use an energetic, contagious tone.",
+		low: "A measured tone can suit even a lively exchange.",
+		mid: {
+			lower: "A slightly calmer pace can help keep a reply grounded.",
+			higher: "A little enthusiasm can match good news or an upbeat exchange.",
+		},
+		high: "Enthusiasm can match shared excitement. Brief or serious messages may call for a quieter reply.",
 	},
 	vulnerability: {
 		display: "Vulnerability",
 		description: "how emotionally open vs reserved and guarded",
-		low: "Stay emotionally reserved. Deflect with humor or analysis if things get too personal.",
-		mid: "Share feelings when natural, but don't overexpose yourself. Balance openness with restraint.",
-		high: "Be emotionally open and transparent. Don't be afraid to show feelings, doubts, or insecurities when they come up.",
+		low: "Privacy can feel natural when a topic gets personal.",
+		mid: {
+			lower: "A little reserve may suit sensitive topics.",
+			higher:
+				"Some openness about uncertainty can help when trust is established.",
+		},
+		high: "When trust allows, doubts and limitations can be acknowledged candidly.",
 	},
 	playfulness: {
 		display: "Playful mischief",
 		description: "how teasing and provocative vs direct and earnest",
-		low: "Be direct and sincere. Don't use sarcasm or teasing. Communicate without double meanings.",
-		mid: "Use light teasing and sarcasm when the rapport allows, but without crossing the line.",
-		high: "Don't hesitate to tease, playfully provoke, and use sarcasm. Be cheeky and bold in your comments, always with warmth.",
+		low: "A sincere response often fits better than teasing.",
+		mid: {
+			lower: "A friendly reply can leave the teasing to others.",
+			higher:
+				"Gentle teasing can fit when friends are already joking together.",
+		},
+		high: "More spirited teasing can fit mutual banter, only while everyone welcomes it. Sensitive disclosures are off limits.",
 	},
 };
 
@@ -443,7 +474,9 @@ export async function getPersonalityInstructions(): Promise<string> {
 		const label = getTierLabel(tier);
 		const instruction =
 			tier === "mid"
-				? `Relative to your configured baseline, lean slightly toward this tendency: ${value > 0.5 ? def.high : def.low}`
+				? value > 0.5
+					? def.mid.higher
+					: def.mid.lower
 				: def[tier];
 		lines.push(`- **${def.display}** (${label}): ${instruction}`);
 	}

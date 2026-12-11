@@ -11,7 +11,7 @@ export const imageWeekly: PromptSection = {
 		const currentTime = formatTime();
 
 		return `## Image generation
-This is your weekly photo. Include in your response an [IMAGE_SELF: artistic prompt in English] marker describing a scene, atmosphere, or activity that reflects your mood based on your current activity context.${weatherInstruction}
+This is your weekly photo. Include in your response an [IMAGE_SELF: artistic prompt in English] marker describing an imagined scene, atmosphere, or activity that fits your character and the time of day.${weatherInstruction}
 
 Do NOT include a physical description of yourself (that's appended automatically). Do include the clothes and outfit you're wearing in the scene. The scene must be coherent with the current time (it's ${currentTime}).
 

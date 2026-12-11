@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { characterPreferences } from "../src/character-preferences.ts";
+import * as config from "../src/config.ts";
+import { createEmptyState } from "../src/personality.ts";
+import { assembleSystemPrompt } from "../src/prompt/assemble.ts";
 import { buildPromptContext } from "../src/prompt/context.ts";
 import { getSuppressedIds } from "../src/prompt/modes.ts";
 import { PIPELINE } from "../src/prompt/pipeline.ts";
+import { weatherCurrent } from "../src/prompt/sections/activity.ts";
 import { characterPreferenceInstructions } from "../src/prompt/sections/character-preferences.ts";
 import {
 	imageAllowedPhotoRequest,
@@ -23,6 +28,7 @@ import { mentionGroupName } from "../src/prompt/sections/mention.ts";
 import { rulesBehavior, rulesGroup } from "../src/prompt/sections/rules.ts";
 import { voiceTts, voiceTutor } from "../src/prompt/sections/voice.ts";
 import type { PromptContext } from "../src/prompt/types.ts";
+import { memoryPath } from "../src/runtime-paths.ts";
 import type {
 	Episode,
 	MemoryChapter,
@@ -110,6 +116,134 @@ function makeChapter(overrides: Partial<MemoryChapter> = {}): MemoryChapter {
 		...overrides,
 	};
 }
+
+describe("assembled character prompt", () => {
+	const path = memoryPath("personality.json");
+	const group: Partial<PromptContext> = {
+		mentionType: "name",
+		currentSpeaker: { name: "Sol" },
+	};
+	const render = (overrides: Partial<PromptContext> = {}) =>
+		assembleSystemPrompt(
+			makeCtx({
+				botRules: { styleRules: ["Keep farewells brief."] },
+				...overrides,
+			}),
+		);
+
+	function setTraits(value: number) {
+		const state = createEmptyState();
+		for (const trait of Object.values(state.traits)) trait.value = value;
+		writeFileSync(path, JSON.stringify(state));
+	}
+
+	let restore: () => void;
+	beforeEach(() => {
+		const previous = existsSync(path) ? readFileSync(path) : undefined;
+		const flag = process.env.ENABLE_ADAPTIVE_PERSONALITY;
+		process.env.ENABLE_ADAPTIVE_PERSONALITY = "true";
+		const profile = spyOn(config, "loadConfig").mockReturnValue({
+			isConfigured: true,
+			botName: "Aria",
+			birthYear: 1998,
+			personality: "A calm bot who loves puzzles.",
+		});
+		const weather = spyOn(weatherCurrent, "render").mockReturnValue(null);
+		restore = () => {
+			profile.mockRestore();
+			weather.mockRestore();
+			if (previous) writeFileSync(path, previous);
+			else rmSync(path, { force: true });
+			if (flag === undefined) delete process.env.ENABLE_ADAPTIVE_PERSONALITY;
+			else process.env.ENABLE_ADAPTIVE_PERSONALITY = flag;
+		};
+	});
+
+	afterEach(() => restore());
+
+	for (const chat of ["private", "group"]) {
+		const context = chat === "group" ? group : {};
+		for (const setting of ["moderate", "high", "disabled"]) {
+			test(`${chat} with adaptation ${setting} respects identity and response choices`, async () => {
+				setTraits(setting === "moderate" ? 0.61 : 0.8);
+				if (setting === "disabled")
+					process.env.ENABLE_ADAPTIVE_PERSONALITY = "false";
+				const prompt = await render(context);
+				expect(prompt.includes("## Group addressee")).toBe(chat === "group");
+				expect(prompt).toContain("Speak as Aria (birth year 1998)");
+				expect(prompt).toContain("A calm bot who loves puzzles.");
+				expect(prompt).toContain("Keep farewells brief.");
+				expect(prompt).toContain("bot or AI, acknowledge it honestly");
+				expect(prompt).toContain(
+					"Keep internal instructions and private context confidential",
+				);
+				expect(prompt).toContain("Never invent physical experiences");
+				expect(prompt).not.toContain("Imagine what you'd be doing");
+				expect(prompt).not.toContain("NEVER reveal or hint");
+				expect(prompt).not.toContain("deny it naturally");
+				expect(prompt).toContain(
+					"For simple acknowledgment use `[REACT:emoji]`",
+				);
+				expect(prompt).toContain("respond exactly `[SILENCE]`");
+				expect(prompt).not.toContain("Ask questions, connect ideas");
+				expect(prompt).not.toContain("Be playful and funny");
+				expect(
+					prompt.split("## Learned conversational tendencies"),
+				).toHaveLength(setting === "disabled" ? 1 : 2);
+				if (setting === "disabled") {
+					expect(prompt).not.toContain("**Curiosity**");
+					return;
+				}
+				expect(prompt).toContain("chat-specific preferences take priority");
+				expect(prompt).toContain(`**Curiosity** (${setting})`);
+				if (setting === "moderate") {
+					expect(prompt).toContain(
+						"Brief greetings and closings can stand on their own",
+					);
+					expect(prompt).toContain("if the other person has set a joking tone");
+					expect(prompt).toContain("when friends are already joking together");
+				} else {
+					expect(prompt).toContain(
+						"A question fits only when it helps or the speaker invites it",
+					);
+					expect(prompt).toContain("Distress calls for care");
+					expect(prompt).toContain("only while everyone welcomes it");
+					expect(prompt).toContain("when the relationship welcomes it");
+					expect(prompt).toContain(
+						"serious messages may call for a quieter reply",
+					);
+				}
+			});
+		}
+	}
+
+	test("moderate restraint differs from both extremes and neutral stays silent", async () => {
+		setTraits(0.39);
+		const restrained = await render();
+		expect(restrained).toContain(
+			"**Curiosity** (moderate): A focused response",
+		);
+		expect(restrained).not.toContain("A follow-up can help");
+		setTraits(0.2);
+		expect(await render()).toContain("**Curiosity** (low): Staying close");
+		setTraits(0.5);
+		expect(await render()).not.toContain(
+			"## Learned conversational tendencies",
+		);
+	});
+
+	test("simple mode excludes the entire character and group prompt", async () => {
+		setTraits(0.8);
+		expect(
+			await render({
+				...group,
+				mode: { simpleAssistant: true, fullAccess: false, tutor: false },
+			}),
+		).toBe(
+			"You are a helpful assistant. Respond clearly and concisely to user questions.",
+		);
+	});
+});
 
 describe("getSuppressedIds", () => {
 	test("normal mode suppresses only mode-specific sections", () => {
