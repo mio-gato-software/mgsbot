@@ -1,4 +1,4 @@
-import { botNow, getBotDay, getBotHour } from "../../bot-time.ts";
+import { botNow } from "../../bot-time.ts";
 import {
 	getCurrentWeatherContext,
 	getDailyWeatherForImage,
@@ -27,12 +27,11 @@ function getTimeOfDayLabel(hour: number): string {
 }
 
 function getActivityGuidance(): string {
-	const hour = getBotHour();
-	const dayOfWeek = getBotDay();
-	const dayName = DAY_NAMES[dayOfWeek] ?? "Day";
-	const timeLabel = getTimeOfDayLabel(hour);
 	const now = botNow();
-	const holiday = isHoliday(now.month(), now.date());
+	const dayOfWeek = now.day();
+	const dayName = DAY_NAMES[dayOfWeek] ?? "Day";
+	const timeLabel = getTimeOfDayLabel(now.hour());
+	const holiday = isHoliday(now.month(), now.date(), now.year());
 
 	const dayType = holiday
 		? "holiday"

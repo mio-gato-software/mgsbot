@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { log } from "./logger.ts";
 import { memoryPath } from "./runtime-paths.ts";
-import { atomicWriteFileSync } from "./utils.ts";
+import { atomicWriteFileSync, isFileNotFound } from "./utils.ts";
 
 export type BotLanguage = "es" | "en";
 
@@ -181,14 +181,14 @@ function extractFromPermanent(data: string): Partial<BotConfig> | null {
 	};
 }
 
-function migrateFromPermanent(): BotConfig {
+function readLegacyConfig(): BotConfig {
 	if (!existsSync(PERMANENT_PATH)) return { ...DEFAULT_CONFIG };
 
 	const permData = readFileSync(PERMANENT_PATH, "utf-8");
 	const extracted = extractFromPermanent(permData);
 	if (!extracted?.botName) return { ...DEFAULT_CONFIG };
 
-	const migratedConfig: BotConfig = {
+	return {
 		isConfigured: true,
 		botName: extracted.botName,
 		birthYear: extracted.birthYear,
@@ -196,9 +196,82 @@ function migrateFromPermanent(): BotConfig {
 		personality: extracted.personality,
 		language: extracted.language,
 	};
+}
 
-	saveConfig(migratedConfig);
-	return migratedConfig;
+function readStoredConfig(): BotConfig | null {
+	let data: string;
+	try {
+		data = readFileSync(CONFIG_PATH, "utf-8");
+	} catch (error) {
+		if (isFileNotFound(error)) return null;
+		throw new Error("Could not read bot_config.json", { cause: error });
+	}
+
+	try {
+		const parsed = JSON.parse(data) as Partial<BotConfig> | null;
+		if (
+			!parsed ||
+			typeof parsed !== "object" ||
+			Array.isArray(parsed) ||
+			(parsed.isConfigured != null &&
+				typeof parsed.isConfigured !== "boolean") ||
+			(parsed.botName != null && typeof parsed.botName !== "string") ||
+			(parsed.birthYear != null && !Number.isFinite(parsed.birthYear)) ||
+			(parsed.gender != null && typeof parsed.gender !== "string") ||
+			(parsed.personality != null && typeof parsed.personality !== "string") ||
+			(parsed.language != null && !normalizeLanguage(parsed.language))
+		) {
+			throw new Error("Invalid bot configuration fields");
+		}
+		return {
+			isConfigured: parsed.isConfigured ?? DEFAULT_CONFIG.isConfigured,
+			botName: parsed.botName ?? DEFAULT_CONFIG.botName,
+			birthYear: parsed.birthYear ?? undefined,
+			gender: parsed.gender ?? undefined,
+			personality: parsed.personality ?? undefined,
+			language: parsed.language ?? undefined,
+		};
+	} catch (error) {
+		throw new Error(
+			"bot_config.json is invalid. Restore or repair the file before changing configuration.",
+			{ cause: error },
+		);
+	}
+}
+
+function loadStoredConfig(): BotConfig {
+	const config = readStoredConfig();
+	if (!config) {
+		const legacy = readLegacyConfig();
+		if (legacy.isConfigured) saveConfig(legacy);
+		return legacy;
+	}
+	if (
+		!config.isConfigured ||
+		(config.gender && config.personality) ||
+		!existsSync(PERMANENT_PATH)
+	) {
+		return config;
+	}
+	const legacy = extractFromPermanent(readFileSync(PERMANENT_PATH, "utf-8"));
+	if (!legacy) return config;
+
+	const updated = {
+		...config,
+		birthYear: config.birthYear ?? legacy.birthYear,
+		gender: config.gender ?? legacy.gender,
+		personality: config.personality ?? legacy.personality,
+		language: config.language ?? legacy.language,
+	};
+	if (
+		updated.birthYear !== config.birthYear ||
+		updated.gender !== config.gender ||
+		updated.personality !== config.personality ||
+		updated.language !== config.language
+	) {
+		saveConfig(updated);
+	}
+	return updated;
 }
 
 export function loadConfig(): BotConfig {
@@ -206,71 +279,24 @@ export function loadConfig(): BotConfig {
 	if (configCache && now - configLastRead < CONFIG_CACHE_MS) {
 		return configCache;
 	}
-
-	try {
-		const manualProfile = loadManualProfile();
-		if (manualProfile) {
-			configCache = manualProfile;
-			configLastRead = now;
-			return configCache;
-		}
-
-		if (!existsSync(CONFIG_PATH)) {
-			configCache = migrateFromPermanent();
-			configLastRead = now;
-			return configCache;
-		}
-		const data = readFileSync(CONFIG_PATH, "utf-8");
-		const parsed = JSON.parse(data);
-		let config: BotConfig = {
-			isConfigured: parsed.isConfigured ?? false,
-			botName: parsed.botName ?? "MGS Bot",
-			birthYear: parsed.birthYear,
-			gender: parsed.gender,
-			personality: parsed.personality,
-			language: parsed.language,
-		};
-
-		// Back-fill gender/personality/language from permanent.md if missing
-		if (
-			config.isConfigured &&
-			(!config.gender || !config.personality) &&
-			existsSync(PERMANENT_PATH)
-		) {
-			const extracted = extractFromPermanent(
-				readFileSync(PERMANENT_PATH, "utf-8"),
-			);
-			if (extracted) {
-				config = {
-					...config,
-					birthYear: config.birthYear ?? extracted.birthYear,
-					gender: config.gender ?? extracted.gender,
-					personality: config.personality ?? extracted.personality,
-					language: config.language ?? extracted.language,
-				};
-				saveConfig(config);
-			}
-		}
-
-		configCache = config;
-		configLastRead = now;
-		return configCache;
-	} catch (error) {
-		log.error("[config] Error loading config:", error);
-		configCache = migrateFromPermanent();
-		configLastRead = now;
-		return configCache;
-	}
+	configCache = loadManualProfile() ?? loadStoredConfig();
+	configLastRead = now;
+	return configCache;
 }
 
 export function saveConfig(config: BotConfig): void {
-	try {
-		atomicWriteFileSync(CONFIG_PATH, `${JSON.stringify(config, null, "\t")}\n`);
-		configCache = config;
-		configLastRead = Date.now();
-	} catch (error) {
-		log.error("[config] Error saving config:", error);
-	}
+	// A cached or manual profile must never hide a damaged file from a writer.
+	readStoredConfig();
+	atomicWriteFileSync(
+		CONFIG_PATH,
+		`${JSON.stringify(config, null, "\t")}\n`,
+		0o600,
+	);
+	clearConfigCache();
+}
+
+export function saveBotLanguage(language: BotLanguage): void {
+	saveConfig({ ...(readStoredConfig() ?? readLegacyConfig()), language });
 }
 
 export function clearConfigCache(): void {

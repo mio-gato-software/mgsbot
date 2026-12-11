@@ -2,13 +2,17 @@
 
 The default data root is `./memory`. Set `MEMORY_DIR` before startup to use another directory. The application resolves this once after loading its environment; do not change it while the process runs. Tests force a disposable root in `tests/preload.ts`, independently of inherited configuration.
 
-Service logs and owner alerts record failure categories and available status codes. The separate `ENABLE_CHAT_LOG` option controls whether full conversations are written to the chat log.
+Service logs and owner alerts record failure categories and available status codes. The separate `ENABLE_CHAT_LOG` option controls whether full conversations are written to the chat log. Set `CHAT_LOG_DIR` to choose a directory, which defaults to `./logs`. New entries include their chat ID. The bot creates directories with mode `0700` and limits daily log files to mode `0600` on systems that enforce POSIX permissions. Older daily files in that directory receive the same file permissions when logging resumes.
 
 ## Persistence contract
 
 Stores accept legacy payloads without `schemaVersion` and the current v1 format. Successful writes validate both the existing file and the new payload. Missing files represent initial state; malformed JSON, invalid payloads, unreadable files, and unsupported schema versions raise an error. The damaged original remains in place. In-process locks serialize read/modify/write operations. Asynchronous atomic writes use unique temporary names, flush file contents, then rename.
 
 Run only one bot process against a data root. Locks coordinate this process, not multiple processes or manual edits made concurrently with it.
+
+If `bot_config.json` is damaged, preserve a copy and repair or restore it from a verified backup. Startup requires a readable configuration or a valid manual profile. The setup wizard and profile sync reject writes over a damaged configuration. An absent configuration still allows first-run setup or migration from `permanent.md`.
+
+The owner commands `/off` and `/on` persist their state in `bot-power.json` within `MEMORY_DIR`. An unreadable power state pauses replies until the owner saves a new state with `/on` or `/off`.
 
 ## Promotion recovery
 

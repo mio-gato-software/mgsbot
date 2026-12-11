@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
-	chmodSync,
+	closeSync,
 	existsSync,
+	fchmodSync,
+	fsyncSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	renameSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { mkdir, open, rename, unlink } from "node:fs/promises";
@@ -112,10 +116,29 @@ export function atomicWriteFileSync(
 	const dir = dirname(filePath);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 	const tmpPath = `${filePath}.${randomUUID()}.tmp`;
-	writeFileSync(tmpPath, data, mode !== undefined ? { mode } : undefined);
-	renameSync(tmpPath, filePath);
-	// rename preserves the temp file's mode, which may predate the mode option
-	if (mode !== undefined) chmodSync(filePath, mode);
+	const fd = openSync(tmpPath, "wx", mode);
+	try {
+		try {
+			writeFileSync(fd, data);
+			if (mode !== undefined) fchmodSync(fd, mode);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		renameSync(tmpPath, filePath);
+	} catch (error) {
+		try {
+			unlinkSync(tmpPath);
+		} catch (cleanupError) {
+			if (!isFileNotFound(cleanupError)) {
+				throw new AggregateError(
+					[error, cleanupError],
+					"Atomic file write and cleanup failed",
+				);
+			}
+		}
+		throw error;
+	}
 }
 
 /**

@@ -1,3 +1,6 @@
+import { botNow } from "./bot-time.ts";
+import { log } from "./logger.ts";
+
 /**
  * Holiday calendar — customize this for your country/region.
  *
@@ -25,10 +28,8 @@ const HOLIDAYS: Record<number, [number, number][]> = {
 		[10, 9], // Constitution Day (moved from Nov 6)
 		[11, 25], // Christmas
 	],
-	// Ley 139-97 applied per weekday: Tue/Wed move to the previous Monday,
-	// Thu/Fri to the next Monday; Sat/Sun/Mon and protected dates don't move.
-	// Official Ministerio de Trabajo calendar for 2027 was not yet published
-	// when this entry was added — re-verify against it once announced.
+	// Ministry of Labor calendar reproduced in the Senate bulletin, 2026-11-06.
+	// https://memoriahistorica.senadord.gob.do/server/api/core/bitstreams/5957d2dc-b0a2-4ee8-9669-07fa5977c7a8/content#page=15
 	2027: [
 		[0, 1], // New Year's Day (Fri, protected — not moved)
 		[0, 4], // Santos Reyes (moved from Jan 6, Wed)
@@ -45,6 +46,8 @@ const HOLIDAYS: Record<number, [number, number][]> = {
 	],
 };
 
+const warnedYears = new Set<number>();
+
 /**
  * Check if a date is a holiday in the configured calendar.
  * @param month 0-indexed month (0=January)
@@ -54,9 +57,15 @@ const HOLIDAYS: Record<number, [number, number][]> = {
 export function isHoliday(
 	month: number,
 	day: number,
-	year = new Date().getFullYear(),
+	year = botNow().year(),
 ): boolean {
 	const yearHolidays = HOLIDAYS[year];
-	if (!yearHolidays) return false;
+	if (!yearHolidays) {
+		if (!warnedYears.has(year)) {
+			warnedYears.add(year);
+			log.warn("[holidays] No holiday calendar for", year);
+		}
+		return false;
+	}
 	return yearHolidays.some(([m, d]) => m === month && d === day);
 }
