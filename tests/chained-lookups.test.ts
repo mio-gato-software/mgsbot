@@ -420,11 +420,16 @@ test("the time reserve stops new lookups and still produces a final answer from 
 });
 
 test("a timed out automatic page visit cannot continue fetching after the turn has closed", async () => {
-	let release: (value: string) => void = () => {};
+	const releases: Array<(value: string) => void> = [];
 	const f = fixture([
 		search("calendario"),
-		(system) => {
-			expect(system).toContain("A lookup timed out");
+		(_system, messages) => {
+			expect(messages.at(-1)?.content).toContain(
+				"Could not read https://example.com/a",
+			);
+			expect(messages.at(-1)?.content).toContain(
+				"Could not read https://example.com/b",
+			);
 			return "No pude completar la verificación.";
 		},
 	]);
@@ -438,20 +443,21 @@ test("a timed out automatic page visit cannot continue fetching after the turn h
 	f.input.web.read = async (_id, url) => {
 		f.events.push(`read:${url}`);
 		return new Promise<string>((resolve) => {
-			release = resolve;
+			releases.push(resolve);
 		});
 	};
 	const result = await generateWithWebSearch(f.input, {
 		now: () => performance.now(),
 		timeoutMs: 300,
 		finalReserveMs: 100,
-		stepTimeoutMs: 15,
+		stepTimeoutMs: 80,
 	});
 	expect(result).toContain("No pude completar");
-	release("Late evidence");
+	for (const release of releases) release("Late evidence");
 	await Bun.sleep(1);
 	expect(f.events.filter((event) => event.startsWith("read:"))).toEqual([
 		"read:https://example.com/a",
+		"read:https://example.com/b",
 	]);
 	expect(f.calls).toHaveLength(2);
 });
