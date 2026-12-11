@@ -61,7 +61,7 @@ function readNonNegativeEnvNumber(name: string, fallback: number): number {
 	return Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
-function getTelegramUserName(user?: {
+export function getTelegramUserName(user?: {
 	first_name?: string;
 	last_name?: string;
 	username?: string;
@@ -71,6 +71,52 @@ function getTelegramUserName(user?: {
 		return `${user.first_name} ${user.last_name}`;
 	}
 	return user.first_name ?? user.username ?? "Unknown";
+}
+
+export function formatForwardedOrigin(ctx: Context): string | undefined {
+	const origin = ctx.message?.forward_origin;
+	if (!origin) return undefined;
+	switch (origin.type) {
+		case "user":
+			return getTelegramUserName(origin.sender_user);
+		case "hidden_user":
+			return origin.sender_user_name || undefined;
+		case "chat":
+			return (
+				("title" in origin.sender_chat
+					? origin.sender_chat.title
+					: undefined) ??
+				origin.author_signature ??
+				undefined
+			);
+		case "channel":
+			return (
+				("title" in origin.chat ? origin.chat.title : undefined) ??
+				origin.author_signature ??
+				undefined
+			);
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * Label forwarded Telegram messages explicitly so neither the chat model nor
+ * memory extraction mistakes the original author's text for the forwarder's own.
+ */
+export function wrapForwardedContent(
+	ctx: Context,
+	forwarderName: string,
+	content: string,
+): string {
+	if (!ctx.message?.forward_origin) return content;
+	if (content.startsWith("[Forwarded message")) return content;
+	const safeForwarder = sanitizeBracketText(forwarderName);
+	const origin = formatForwardedOrigin(ctx);
+	const originLabel = origin
+		? ` originally from ${sanitizeBracketText(origin)}`
+		: "";
+	return `[Forwarded message${originLabel} — forwarded by ${safeForwarder}, NOT written by ${safeForwarder}]\n${content}`;
 }
 
 function getReplyMessageContent(ctx: Context): string | undefined {

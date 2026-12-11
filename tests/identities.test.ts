@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
 	applyIdentityUpdate,
 	findMentionedCanonicalNamesInStore,
+	findMentionedIdentitiesInStore,
 	getAliasesForCanonicalInStore,
+	getUniqueAliasesForUserInStore,
 	type IdentityStore,
 	resolveCanonicalNameInStore,
+	resolveIdentityInStore,
 } from "../src/identities.ts";
 
 function makeStore(): IdentityStore {
@@ -57,6 +60,84 @@ describe("resolveCanonicalNameInStore", () => {
 
 	test("empty store returns raw name", () => {
 		expect(resolveCanonicalNameInStore({}, "Juan")).toBe("Juan");
+	});
+
+	test("prefix match enforces word boundaries (never matches Luis to Luisa or Ana to Anabel)", () => {
+		const store: IdentityStore = {
+			"10": {
+				userId: 10,
+				canonicalName: "Luis",
+				aliases: ["luis"],
+				lastSeen: 1,
+			},
+			"20": {
+				userId: 20,
+				canonicalName: "Anabel Torres",
+				aliases: ["anabel torres"],
+				lastSeen: 1,
+			},
+		};
+		expect(resolveCanonicalNameInStore(store, "Luisa")).toBe("Luisa");
+		expect(resolveCanonicalNameInStore(store, "Ana")).toBe("Ana");
+		expect(resolveCanonicalNameInStore(store, "L")).toBe("L");
+	});
+
+	test("refuses ambiguous first-name matches instead of guessing the first user", () => {
+		const store: IdentityStore = {
+			"101": {
+				userId: 101,
+				canonicalName: "Carlos Pérez",
+				aliases: ["carlos perez"],
+				lastSeen: 1,
+			},
+			"102": {
+				userId: 102,
+				canonicalName: "Carlos Gómez",
+				aliases: ["carlos gomez"],
+				lastSeen: 1,
+			},
+		};
+		expect(resolveIdentityInStore(store, "Carlos")).toBeNull();
+		expect(resolveCanonicalNameInStore(store, "Carlos")).toBe("Carlos");
+		// Narrowing to one active speaker disambiguates safely
+		expect(
+			resolveCanonicalNameInStore(store, "Carlos", {
+				preferredUserIds: [102],
+			}),
+		).toBe("Carlos Gómez");
+		// Both active speakers sharing the prefix remains ambiguous
+		expect(
+			resolveIdentityInStore(store, "Carlos", {
+				preferredUserIds: [101, 102],
+			}),
+		).toBeNull();
+	});
+
+	test("refuses ambiguous exact matches when two users share a display name", () => {
+		const store: IdentityStore = {
+			"201": {
+				userId: 201,
+				canonicalName: "Alex",
+				aliases: ["alex"],
+				username: "alex_one",
+				lastSeen: 1,
+			},
+			"202": {
+				userId: 202,
+				canonicalName: "Alex",
+				aliases: ["alex"],
+				username: "alex_two",
+				lastSeen: 1,
+			},
+		};
+		expect(resolveIdentityInStore(store, "Alex")).toBeNull();
+		expect(resolveIdentityInStore(store, "@alex_two")?.userId).toBe(202);
+		expect(getUniqueAliasesForUserInStore(store, 201).has("alex")).toBe(false);
+		expect(
+			findMentionedIdentitiesInStore(store, "pregúntale a @alex_two").map(
+				(i) => i.userId,
+			),
+		).toEqual([202]);
 	});
 });
 

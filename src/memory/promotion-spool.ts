@@ -79,6 +79,7 @@ const spoolSchema = z.array(
 			id: z.string(),
 			chatId: z.number(),
 			messages: z.array(messageSchema),
+			contextMessages: z.array(messageSchema).optional(),
 			reason: z.enum(["promotion-failed", "inactivity-wipe", "overflow"]),
 			minImportance: z.number().min(1).max(5).optional(),
 			source: z.enum(["active", "passive"]).optional(),
@@ -119,6 +120,8 @@ export interface SpooledChunk {
 	id: string;
 	chatId: number;
 	messages: ConversationMessage[];
+	/** Read-only preceding messages for group overflow continuity (never re-extracted). */
+	contextMessages?: ConversationMessage[];
 	reason: "promotion-failed" | "inactivity-wipe" | "overflow";
 	prepared?: PreparedPromotion;
 	failed?: boolean;
@@ -161,6 +164,7 @@ async function saveSpool(
 export async function spoolChunk(input: {
 	chatId: number;
 	messages: ConversationMessage[];
+	contextMessages?: ConversationMessage[];
 	reason: SpooledChunk["reason"];
 	id?: string;
 	minImportance?: number;
@@ -175,6 +179,9 @@ export async function spoolChunk(input: {
 			id,
 			chatId: input.chatId,
 			messages: input.messages,
+			...(input.contextMessages?.length
+				? { contextMessages: input.contextMessages }
+				: {}),
 			reason: input.reason,
 			minImportance: input.minImportance,
 			source: input.source,

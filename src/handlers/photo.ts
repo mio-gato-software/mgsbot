@@ -24,6 +24,7 @@ import type { MentionType } from "../types.ts";
 import {
 	classifyGroupTurn,
 	detectMentionType,
+	getTelegramUserName,
 	hasEditIntent,
 	sanitizeBracketText,
 } from "./routing.ts";
@@ -60,7 +61,9 @@ export async function handlePhoto(
 		image.messageId === ctx.message?.message_id
 			? ctx.message
 			: ctx.message?.reply_to_message;
-	const imageName = sanitizeBracketText(source?.from?.first_name ?? userName);
+	const imageName = sanitizeBracketText(
+		source?.from ? getTelegramUserName(source.from) : userName,
+	);
 	if (group && mentionType === "none" && !groupContinuation) {
 		const caption = requestText;
 		const observedContent = caption

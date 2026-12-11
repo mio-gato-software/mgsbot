@@ -36,6 +36,7 @@ import {
 	classifyGroupTurn,
 	detectMentionType,
 	getTelegramReplyContext,
+	getTelegramUserName,
 	sanitizeBracketText,
 } from "./handlers/routing.ts";
 import { registerVoiceHandlers } from "./handlers/voice.ts";
@@ -278,12 +279,7 @@ export function registerHandlers(bot: Bot): void {
 			const replyDocument = replyMsg?.document;
 
 			if (replyDocument) {
-				const documentSenderUser = replyMsg?.from;
-				const documentSender = documentSenderUser
-					? (documentSenderUser.first_name ??
-						documentSenderUser.username ??
-						"Unknown")
-					: "Unknown";
+				const documentSender = getTelegramUserName(replyMsg?.from);
 				const handled = await handleDocument(ctx, botToken, replyDocument, {
 					requestText: text,
 					mentionType,
@@ -294,10 +290,13 @@ export function registerHandlers(bot: Bot): void {
 			}
 
 			if (replyVoice || replyAudio) {
+				const audioSender = sanitizeBracketText(
+					getTelegramUserName(replyMsg?.from),
+				);
 				if (isGroupChat(ctx) && mentionType === "none") {
 					await observeConversationTurn(
 						ctx,
-						`[Reply to audio by ${userName}]: "${text}"`,
+						`[Replying to audio from ${audioSender}]: "${text}"`,
 						userName,
 					);
 					return;
@@ -326,15 +325,6 @@ export function registerHandlers(bot: Bot): void {
 							prefix,
 							replyMessageId,
 						),
-					);
-
-					const audioSenderUser = replyMsg?.from;
-					const audioSender = sanitizeBracketText(
-						audioSenderUser
-							? (audioSenderUser.first_name ??
-									audioSenderUser.username ??
-									"Unknown")
-							: "Unknown",
 					);
 
 					const safeName = sanitizeBracketText(userName);

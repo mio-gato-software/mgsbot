@@ -1,6 +1,7 @@
 import { CHARACTER_COHERENCE } from "../../character-guidance.ts";
 import { loadConfig } from "../../config.ts";
-import type { PromptContext, PromptSection } from "../types.ts";
+import { normalizeName } from "../../memory/queries.ts";
+import type { PromptContext, PromptSection, PromptSpeaker } from "../types.ts";
 
 const BEHAVIOR_BULLETS = [
 	"Always respond in the language you are spoken to in.",
@@ -43,15 +44,72 @@ export const rulesBehavior: PromptSection = {
 	},
 };
 
+function formatSpeakerLabel(
+	speaker: PromptSpeaker,
+	duplicateNames: Set<string>,
+): string {
+	const normName = normalizeName(speaker.name).trim();
+	const parts: string[] = [speaker.name];
+	if (
+		speaker.displayName &&
+		normalizeName(speaker.displayName).trim() !== normName
+	) {
+		parts.push(`shown in messages as "${speaker.displayName}"`);
+	}
+	if (duplicateNames.has(normName)) {
+		if (speaker.username) parts.push(`@${speaker.username}`);
+		else if (speaker.userId !== undefined)
+			parts.push(`member #${speaker.userId}`);
+	}
+	return parts.length > 1
+		? `${speaker.name} (${parts.slice(1).join(", ")})`
+		: speaker.name;
+}
+
+function groupSpeakerBullets(ctx: PromptContext): string[] {
+	if (!ctx.currentSpeaker) return [];
+	const participants = ctx.groupParticipants?.length
+		? ctx.groupParticipants
+		: [ctx.currentSpeaker];
+	const counts = new Map<string, number>();
+	for (const p of participants) {
+		const norm = normalizeName(p.name).trim();
+		counts.set(norm, (counts.get(norm) ?? 0) + 1);
+	}
+	const duplicateNames = new Set(
+		[...counts.entries()]
+			.filter(([, count]) => count > 1)
+			.map(([name]) => name),
+	);
+	const currentLabel = formatSpeakerLabel(ctx.currentSpeaker, duplicateNames);
+	const others = participants
+		.filter((p) =>
+			ctx.currentSpeaker?.userId !== undefined && p.userId !== undefined
+				? p.userId !== ctx.currentSpeaker.userId
+				: normalizeName(p.name).trim() !==
+					normalizeName(ctx.currentSpeaker?.name ?? "").trim(),
+		)
+		.map((p) => formatSpeakerLabel(p, duplicateNames));
+	const rosterLine = others.length
+		? `Current speaker: ${currentLabel}. Other recent participants: ${others.join(", ")}.`
+		: `Current speaker: ${currentLabel}.`;
+	return [
+		rosterLine,
+		"Keep group members strictly distinct: check the [Name] label on each message and never attribute one member's facts, plans, or statements to another member.",
+	];
+}
+
 export const rulesGroup: PromptSection = {
 	id: "rules.group",
 	render(ctx: PromptContext) {
 		const customRules = ctx.botRules ?? {};
+		const speakerBullets = groupSpeakerBullets(ctx);
 		if (ctx.groupQuestion) {
 			return bulletList("Group Behavior", [
 				"The latest speaker is asking anyone in the group for information or practical help. Give a brief, useful answer in your usual voice.",
 				"Ask a focused question if you need one detail to identify the answer. Use public lookup when it would help verify the answer and the tool is available.",
 				"Use the group exchange and public facts. Keep private memories out of the reply.",
+				...speakerBullets,
 				...(customRules.groupRules ?? []),
 			]);
 		}
@@ -61,6 +119,7 @@ export const rulesGroup: PromptSection = {
 				"Answer the substance or play along briefly with a challenge, joke or disagreement. A reaction is enough for a simple acknowledgment.",
 				"Keep it brief and conversational.",
 				"Do not use `[QUOTE_REPLY]` for casual continuation unless the latest message would be unclear without a Telegram quote.",
+				...speakerBullets,
 				...(customRules.groupRules ?? []),
 			]);
 		}
@@ -71,11 +130,13 @@ export const rulesGroup: PromptSection = {
 				"If answering would feel like interrupting, seeking attention, or adding noise, respond exactly `[SILENCE]`.",
 				"Keep it brief and don't reference private memories or long-term history.",
 				"Do not use `[QUOTE_REPLY]` for spontaneous participation unless the latest message would be unclear without a Telegram quote.",
+				...speakerBullets,
 				...(customRules.groupRules ?? []),
 			]);
 		}
 		return bulletList("Group Behavior", [
 			...GROUP_BULLETS,
+			...speakerBullets,
 			...(customRules.groupRules ?? []),
 		]);
 	},

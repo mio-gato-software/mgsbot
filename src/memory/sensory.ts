@@ -17,6 +17,7 @@ const SENSORY_OVERFLOW_COUNT = 5; // Default messages returned on overflow
 const OVERFLOW_MIN_SPLIT = 3; // Boundary-aware overflow: smallest chunk
 const OVERFLOW_MAX_SPLIT = 7; // Boundary-aware overflow: largest chunk
 const OVERFLOW_BOUNDARY_GAP_MS = 30 * 60 * 1000; // Gap that marks a topic boundary
+const OVERFLOW_CONTEXT_TAIL_COUNT = 3; // Read-only overlap messages for group splits
 const INACTIVITY_THRESHOLD_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
 function sensoryPath(chatId: number): string {
 	return `${SENSORY_DIR}/${chatId}.json`;
@@ -41,6 +42,7 @@ export async function loadSensory(chatId: number): Promise<SensoryBuffer> {
 				});
 			}
 			buffer.messages = [];
+			buffer.lastPromotedTail = undefined;
 		}
 
 		return buffer;
@@ -77,6 +79,7 @@ export async function persistInactivityWipe(chatId: number): Promise<void> {
 			return;
 		}
 		buffer.messages = [];
+		buffer.lastPromotedTail = undefined;
 		buffer.schemaVersion = CURRENT_SCHEMA_VERSION;
 		await writeStore(sensoryPath(chatId), buffer, sensorySchema);
 	} catch (err) {
@@ -129,15 +132,30 @@ export async function addMessageToSensory(
 	if (buffer.messages.length > SENSORY_MAX_MESSAGES) {
 		const splitCount = findOverflowSplitCount(buffer.messages);
 		overflow = buffer.messages.slice(0, splitCount);
+		const lastTail = buffer.lastPromotedTail?.at(-1);
+		const firstOverflow = overflow[0];
+		const contextMessages =
+			buffer.chatId < 0 &&
+			buffer.lastPromotedTail?.length &&
+			lastTail &&
+			firstOverflow &&
+			firstOverflow.timestamp - lastTail.timestamp <= OVERFLOW_BOUNDARY_GAP_MS
+				? buffer.lastPromotedTail
+				: undefined;
 		// Journal first. A crash before the sensory save is recovered by commitSpooledRemoval.
 		await spoolChunk({
 			chatId: buffer.chatId,
 			messages: overflow,
+			contextMessages,
 			reason: "overflow",
 			minImportance: options.minImportance ?? defaultPromotionBar(),
 			source: options.source ?? "active",
 		});
 		buffer.messages = buffer.messages.slice(splitCount);
+		buffer.lastPromotedTail =
+			buffer.chatId < 0
+				? overflow.slice(-OVERFLOW_CONTEXT_TAIL_COUNT)
+				: undefined;
 	}
 
 	await saveSensory(buffer);
