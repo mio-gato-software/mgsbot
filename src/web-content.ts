@@ -116,36 +116,27 @@ function isPrivateIpv4(address: string): boolean {
 	);
 }
 
-function mappedIpv4FromIpv6(address: string): string | null {
-	const normalized = address.toLowerCase().replace(/^\[|\]$/g, "");
-	const dottedMatch = normalized.match(/(?:^|:)ffff:(\d+\.\d+\.\d+\.\d+)$/u);
-	if (dottedMatch?.[1]) return dottedMatch[1];
-
-	const hexMatch = normalized.match(
-		/(?:^|:)ffff:([\da-f]{1,4}):([\da-f]{1,4})$/u,
-	);
-	if (!hexMatch?.[1] || !hexMatch[2]) return null;
-	const high = Number.parseInt(hexMatch[1], 16);
-	const low = Number.parseInt(hexMatch[2], 16);
-	return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
-}
-
 function isPrivateIpv6(address: string): boolean {
-	const normalized = address.toLowerCase().replace(/^\[|\]$/g, "");
-	if (normalized === "::" || normalized === "::1") return true;
-	if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-	if (/^fe[89ab]/u.test(normalized)) return true;
-	if (normalized.startsWith("ff")) return true;
-	if (normalized.startsWith("2001:db8:")) return true;
+	// isIP has already checked the address grammar. Only native global unicast
+	// can be used for public lookups. Compressed leading groups represent zero.
+	const [firstGroup, secondGroup] = address.split(":", 2);
+	const first = Number.parseInt(firstGroup || "0", 16);
+	const second = Number.parseInt(secondGroup || "0", 16);
+	if (address.includes("%") || (first & 0xe000) !== 0x2000) return true;
 
-	const mappedIpv4 = mappedIpv4FromIpv6(normalized);
-	return mappedIpv4 ? isPrivateIpv4(mappedIpv4) : false;
+	// IANA special-purpose assignments within the global unicast block.
+	return (
+		(first === 0x2001 && (second < 0x0200 || second === 0x0db8)) ||
+		first === 0x2002 ||
+		(first === 0x3fff && second < 0x1000)
+	);
 }
 
 function isPrivateIpAddress(address: string): boolean {
-	const version = isIP(address.replace(/^\[|\]$/g, ""));
+	const normalized = address.replace(/^\[|\]$/g, "");
+	const version = isIP(normalized);
 	if (version === 4) return isPrivateIpv4(address);
-	if (version === 6) return isPrivateIpv6(address);
+	if (version === 6) return isPrivateIpv6(normalized);
 	return true;
 }
 
@@ -238,15 +229,27 @@ function decodeHtmlEntities(value: string): string {
 		quot: '"',
 	};
 
-	return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/giu, (entity, code) => {
-		if (code.startsWith("#x")) {
-			return String.fromCodePoint(Number.parseInt(code.slice(2), 16));
-		}
-		if (code.startsWith("#")) {
-			return String.fromCodePoint(Number.parseInt(code.slice(1), 10));
-		}
-		return namedEntities[code.toLowerCase()] ?? entity;
-	});
+	return value.replace(
+		/&(#x[\da-f]+|#\d+|[a-z]+);/giu,
+		(entity, code: string) => {
+			const normalized = code.toLowerCase();
+			if (!normalized.startsWith("#"))
+				return namedEntities[normalized] ?? entity;
+			const hex = normalized.startsWith("#x");
+			const point = Number.parseInt(
+				normalized.slice(hex ? 2 : 1),
+				hex ? 16 : 10,
+			);
+			if (
+				!Number.isFinite(point) ||
+				point > 0x10ffff ||
+				(point >= 0xd800 && point <= 0xdfff)
+			) {
+				return entity;
+			}
+			return String.fromCodePoint(point);
+		},
+	);
 }
 
 function htmlToText(html: string): string {

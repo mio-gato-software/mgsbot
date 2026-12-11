@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
+	assertPublicUrl,
 	extractPublicWebUrl,
 	extractReadableWebContent,
 	fetchPublicWebPage,
@@ -281,6 +282,13 @@ describe("Browserbase web reader", () => {
 });
 
 describe("extractReadableWebContent", () => {
+	test("decodes hexadecimal entities case-insensitively and preserves invalid code points", () => {
+		const result = extractReadableWebContent(
+			"<title>Solar&#X20;energy</title><main>Valid: &#65;. Invalid: &#1114112; &#xD800;.</main>",
+		);
+		expect(result.title).toBe("Solar energy");
+		expect(result.content).toBe("Valid: A. Invalid: &#1114112; &#xD800;.");
+	});
 	test("extracts the title and article text without scripts", () => {
 		const result = extractReadableWebContent(`
 			<html>
@@ -321,6 +329,23 @@ describe("extractReadableWebContent", () => {
 });
 
 describe("fetchPublicWebPage", () => {
+	test("accepts public unicast addresses from DNS without making a connection", async () => {
+		const address = { address: "2606:4700::1111", family: 6 as const };
+		expect(
+			await assertPublicUrl(new URL("https://example.com"), async () => [
+				address,
+			]),
+		).toEqual([address]);
+	});
+
+	test("refuses an answer set containing a non-public address", async () => {
+		await expect(
+			assertPublicUrl(new URL("https://example.com"), async () => [
+				{ address: "2606:4700::1111", family: 6 },
+				{ address: "3fff::1234", family: 6 },
+			]),
+		).rejects.toThrow("URL does not resolve to a public address");
+	});
 	test("rejects localhost URLs", async () => {
 		await expect(fetchPublicWebPage("http://localhost/news")).rejects.toThrow(
 			"Local addresses are not allowed",
