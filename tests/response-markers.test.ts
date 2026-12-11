@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { parseResponse } from "../src/response-plan.ts";
 import {
 	buildReplyOptions,
 	extractQuoteReplyMarker,
@@ -10,6 +11,20 @@ import {
 } from "../src/response-processor.ts";
 
 describe("response markers", () => {
+	test("consumes empty markers without hiding valid directives later in the reply", () => {
+		const plan = parseResponse(
+			"[IMAGE:] [REACT:] [TTS][/TTS] Hola [IMAGE: sunrise]",
+			{
+				allowImages: true,
+				allowImageEdits: true,
+				allowSpeech: true,
+			},
+		);
+		expect(plan.text).toBe("Hola");
+		expect(plan.image?.prompt).toBe("sunrise");
+		expect(plan.reaction).toBeUndefined();
+		expect(plan.speech).toBeUndefined();
+	});
 	test("[IMAGE:...] captures the prompt", () => {
 		const m = "Listo [IMAGE: un gato en la playa] disfruta".match(
 			IMAGE_MARKER_REGEX,

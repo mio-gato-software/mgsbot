@@ -59,6 +59,7 @@ test("a complete turn sends and persists the same reply", async () => {
 	expect(
 		(await loadSensory(chatId)).messages.map((message) => message.role),
 	).toEqual(["user", "model"]);
+	expect((await loadSensory(chatId)).messages[1]?.telegramMessageId).toBe(2);
 });
 test("a Telegram delivery failure never records an unsent bot reply", async () => {
 	const { ctx } = makeMockContext({ chatId: ++chatId });

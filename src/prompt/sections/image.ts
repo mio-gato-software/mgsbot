@@ -51,7 +51,8 @@ Don't mention this exception or talk about permissions; act natural.`;
 
 export const imageFullAccess: PromptSection = {
 	id: "image.fullAccess",
-	render() {
+	render(ctx) {
+		if (ctx.groupQuestion) return null;
 		return `## Unrestricted image generation
 You can generate images when they genuinely add to the conversation. Choose the marker by the requested action:
 - [IMAGE: description] → photo of the subject ONLY, without you in the image. Use this when the user asks for a photo of something external ("send me a photo of a cat", "show me a lake", "a red sports car"). Describe only the subject/scene; do NOT include yourself or mention a person in the image.

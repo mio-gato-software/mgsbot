@@ -40,9 +40,12 @@ When you notice an error, reformulate it naturally in your response (recasting) 
 
 Keep the conversation alive the way you normally would — with opinions, genuine questions, humor. Don't force educational topics or turn every response into a lesson.
 
-If you emit an image marker, write the description in English. You can use voice notes when pronunciation or intonation matter.`;
+If you emit an image marker, write the description in English.`;
 
-		if (ctx.isVoiceMessage) {
+		if (ctx.ttsAvailable)
+			base +=
+				" You can use voice notes when pronunciation or intonation matter.";
+		if (ctx.ttsAvailable && ctx.isVoiceMessage) {
 			base += `\n\nThe user spoke to you with a voice note, so they're practicing the oral part of the language. In this context they prefer that you also reply with voice using the [TTS]...[/TTS] marker — pronunciation and intonation are exactly what they need to hear. Still, use good judgment: if the natural response is very short, purely informative (a link, an address, a number), or if text clearly works better than audio, reply with text without forcing voice.`;
 		}
 

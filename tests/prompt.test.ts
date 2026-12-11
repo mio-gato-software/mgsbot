@@ -366,6 +366,12 @@ describe("section: image.fullAccess", () => {
 		expect(out).toContain("[IMAGE_SELF:");
 		expect(out).toContain("[IMAGE_EDIT:");
 	});
+
+	test("open group questions omit unrestricted image generation", async () => {
+		expect(
+			await imageFullAccess.render(makeCtx({ groupQuestion: true })),
+		).toBeNull();
+	});
 });
 
 describe("section: memory.episodes", () => {
@@ -553,7 +559,14 @@ describe("section: voice.*", () => {
 
 	test("tutor adds voice preference when user sent a voice message", async () => {
 		const out =
-			(await voiceTutor.render(makeCtx({ isVoiceMessage: true }))) ?? "";
+			(await voiceTutor.render(
+				makeCtx({ isVoiceMessage: true, ttsAvailable: true }),
+			)) ?? "";
 		expect(out).toContain("pronunciation");
+	});
+
+	test("tutor voice replies require a TTS provider", async () => {
+		const out = await voiceTutor.render(makeCtx({ isVoiceMessage: true }));
+		expect(out).not.toContain("[TTS]");
 	});
 });
