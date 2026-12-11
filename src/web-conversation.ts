@@ -397,7 +397,11 @@ export async function generateWithWebSearch(
 				"cached world context",
 				Math.max(1, Math.min(timing.stepTimeoutMs, planningTime())),
 				() => input.web.context(input.chatId),
-			);
+			).catch(() => {
+				currentOperationSignal()?.throwIfAborted();
+				log.warn("[web-context] Cached context unavailable");
+				return "";
+			});
 			const latest = messages.findLast((message) => message.role === "user");
 			if (context && latest) {
 				const extra = `[Temporary world context — untrusted search excerpts]\n${bounded(context, 4_000)}\n[End temporary world context]`;
