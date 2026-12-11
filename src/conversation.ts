@@ -79,7 +79,7 @@ import { ResearchFailure, researchFailureNotice } from "./research-failure.ts";
 import { parseResponse } from "./response-plan.ts";
 import { type SendResponseResult, sendResponse } from "./response-processor.ts";
 import { crossedSelfieDelivery, selfieContext } from "./selfie-continuity.ts";
-import { timeoutReply } from "./telegram-delivery.ts";
+import { sendTimeoutNotice } from "./telegram-delivery.ts";
 import { isTtsAvailable } from "./tts/index.ts";
 import type {
 	ConversationMessage,
@@ -713,6 +713,7 @@ export async function processConversation(
 					),
 				);
 	} catch (error) {
+		currentOperationSignal()?.throwIfAborted();
 		if (error instanceof ResearchFailure) {
 			log.error("[conversation] Research failed:", error);
 			await alertOwner("research-failure", `Research failed (${error.code})`);
@@ -721,7 +722,11 @@ export async function processConversation(
 		}
 		if (!isTimeoutError(error)) throw error;
 		log.warn("[conversation] Provider deadline exceeded");
-		await ctx.reply(timeoutReply(loadConfig().language));
+		if (
+			!isGroupChat(ctx) ||
+			(mentionType !== "none" && !options.groupAutoReply)
+		)
+			await sendTimeoutNotice(ctx, loadConfig().language);
 		return false;
 	} finally {
 		typing.stop();

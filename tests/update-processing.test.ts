@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Bot } from "grammy";
 import {
 	cancelActiveOperations,
@@ -10,6 +10,21 @@ import {
 	registerUpdateProcessing,
 	startBotRunner,
 } from "../src/update-processing.ts";
+
+let previousOwner: string | undefined;
+let previousGroup: string | undefined;
+beforeEach(() => {
+	previousOwner = process.env.OWNER_USER_ID;
+	previousGroup = process.env.ALLOWED_GROUP_ID;
+	process.env.OWNER_USER_ID = "100";
+	process.env.ALLOWED_GROUP_ID = "-101";
+});
+afterEach(() => {
+	if (previousOwner === undefined) delete process.env.OWNER_USER_ID;
+	else process.env.OWNER_USER_ID = previousOwner;
+	if (previousGroup === undefined) delete process.env.ALLOWED_GROUP_ID;
+	else process.env.ALLOWED_GROUP_ID = previousGroup;
+});
 
 function update(id: number, chat: number, text: string) {
 	return {
@@ -186,6 +201,52 @@ test("expired middleware cannot deliver a late reply after the timeout notice", 
 	expect(replies).not.toContain("late reply");
 });
 
+test("timeouts in unauthorized chats and undirected group turns are quiet", async () => {
+	const bot = botFixture();
+	const health = new RuntimeHealth();
+	let replies = 0;
+	bot.api.config.use(async (_previous, method) => {
+		if (method === "sendMessage") replies++;
+		return { ok: true, result: {} } as never;
+	});
+	registerUpdateProcessing(bot, health, 5);
+	bot.on("message:text", () => new Promise<void>(() => {}));
+	const group = update(2, -101, "Buenas a todos");
+	await Promise.all([
+		bot.handleUpdate(update(1, 200, "hola")),
+		bot.handleUpdate({
+			...group,
+			message: {
+				...group.message,
+				chat: { type: "group", id: -101, title: "Test" },
+			},
+		}),
+	]);
+	expect(replies).toBe(0);
+});
+
+test("the shutdown latch refuses new deadline work", () => {
+	const modulePath = new URL("../src/operation-deadline.ts", import.meta.url)
+		.pathname;
+	const result = Bun.spawnSync(
+		[
+			process.execPath,
+			"-e",
+			`
+			const { cancelActiveOperations, withDeadline } = await import(${JSON.stringify(modulePath)});
+			cancelActiveOperations(true);
+			try {
+				await withDeadline("late work", 1000, async () => process.exit(2));
+				process.exit(3);
+			} catch (error) {
+				if (error.name !== "AbortError") process.exit(4);
+			}
+		`,
+		],
+		{ timeout: 3_000, stdout: "pipe", stderr: "pipe" },
+	);
+	expect(result.exitCode).toBe(0);
+});
 test("shutdown cancels active work and drains queued turns without starting them", async () => {
 	const bot = botFixture();
 	const health = new RuntimeHealth();

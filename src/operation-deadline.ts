@@ -9,6 +9,7 @@ export const UPDATE_TIMEOUT_MS = 360_000;
 const operations = new AsyncLocalStorage<AbortSignal>();
 const retryOwners = new AsyncLocalStorage<boolean>();
 const active = new Set<AbortController>();
+let shutdownReason: DOMException | undefined;
 
 export class OperationTimeoutError extends Error {
 	constructor(operation: string) {
@@ -70,6 +71,7 @@ export async function withDeadline<T>(
 	timeoutMs: number,
 	work: () => Promise<T>,
 ): Promise<T> {
+	if (shutdownReason) throw shutdownReason;
 	const controller = new AbortController();
 	const signal = combineOperationSignal(controller.signal);
 	const timer = setTimeout(
@@ -88,9 +90,11 @@ export async function withDeadline<T>(
 	}
 }
 
-export function cancelActiveOperations(): void {
-	for (const controller of active)
-		controller.abort(new DOMException("Bot shutting down", "AbortError"));
+export function cancelActiveOperations(stopNew = false): void {
+	const reason =
+		shutdownReason ?? new DOMException("Bot shutting down", "AbortError");
+	if (stopNew) shutdownReason = reason;
+	for (const controller of active) controller.abort(reason);
 }
 
 export function ownsRetryBudget(): boolean {

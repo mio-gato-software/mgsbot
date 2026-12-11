@@ -60,5 +60,7 @@ export class BackgroundTasks {
 export const backgroundTasks = new BackgroundTasks();
 
 export function trackBackground(name: string, promise: Promise<unknown>): void {
-	void backgroundTasks.run(name, () => promise);
+	// The promise may already be running. Observe it even if shutdown closes the tracker.
+	void promise.catch(() => {});
+	void backgroundTasks.run(name, () => promise).catch(() => {});
 }

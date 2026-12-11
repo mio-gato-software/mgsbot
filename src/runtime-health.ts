@@ -10,7 +10,9 @@ export const HEARTBEAT_FILE = memoryPath(HEARTBEAT_FILENAME);
 export function writeRuntimeHeartbeat(
 	state: RuntimeHealthSnapshot,
 ): Promise<void> {
-	return atomicWriteFile(HEARTBEAT_FILE, JSON.stringify(state));
+	return atomicWriteFile(HEARTBEAT_FILE, JSON.stringify(state), {
+		coordinateWithBackup: false,
+	});
 }
 
 export function removeRuntimeHeartbeat(): Promise<void> {
@@ -96,7 +98,7 @@ export function isRuntimeHealthy(
 			now - state.oldestTurnStartedAt > UPDATE_TIMEOUT_MS + 20_000)
 	)
 		return false;
-	// Polling pauses under backpressure. Active work still has to meet its deadline.
+	// The runner pauses intake at its sink concurrency. Active work still has a deadline.
 	return (
 		now - state.lastPollAt <= HEALTH_FRESHNESS_MS ||
 		(state.inFlightUpdates >= UPDATE_CONCURRENCY &&

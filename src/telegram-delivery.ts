@@ -1,3 +1,7 @@
+import type { Context } from "grammy";
+import { log } from "./logger.ts";
+import { withDeadline } from "./operation-deadline.ts";
+
 /** A transport failure does not establish that Telegram rejected the message. */
 export function isFormattingError(error: unknown): boolean {
 	if (!(error instanceof Error)) return false;
@@ -13,6 +17,15 @@ export function timeoutReply(language?: string): string {
 	return language === "en"
 		? "That took too long. Please try again in a moment."
 		: "Eso tardó demasiado. Inténtalo de nuevo en un momento.";
+}
+
+export async function sendTimeoutNotice(
+	ctx: Context,
+	language?: string,
+): Promise<void> {
+	await withDeadline("timeout notice", 3_000, async () => {
+		await ctx.reply(timeoutReply(language));
+	}).catch(() => log.debug("[turn] Could not send timeout notice"));
 }
 
 /** A Telegram API rejection confirms failure; a lost network acknowledgement does not. */

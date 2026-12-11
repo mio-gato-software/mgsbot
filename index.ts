@@ -230,14 +230,17 @@ await initPersonality();
 registerHandlers(bot);
 
 bot.catch((err) => {
+	if (health.isStopping()) return;
 	log.error("[bot.catch] Error in middleware:", err.error);
 	alertOwner("bot-middleware", `Middleware error: ${errorSummary(err.error)}`);
 });
 
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+let shuttingDown = false;
 const runner = startBotRunner(bot, health);
 runner.task()?.catch((error) => {
 	log.error("[polling] Bot stopped unexpectedly:", error);
-	process.exit(1);
+	return shutdown("polling failure", 1);
 });
 
 backgroundTasks.every(
@@ -300,10 +303,7 @@ backgroundTasks.every("group-news", 60_000, () =>
 
 // --- Graceful shutdown ---
 
-const SHUTDOWN_TIMEOUT_MS = 10_000;
-let shuttingDown = false;
-
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(signal: string, exitCode = 0): Promise<void> {
 	if (shuttingDown) return;
 	shuttingDown = true;
 	log.info(`[shutdown] Received ${signal}, shutting down gracefully...`);
@@ -317,7 +317,7 @@ async function shutdown(signal: string): Promise<void> {
 
 	backgroundTasks.stopTimers();
 	health.stopAccepting();
-	cancelActiveOperations();
+	cancelActiveOperations(true);
 
 	try {
 		await runner.stop();
@@ -326,7 +326,7 @@ async function shutdown(signal: string): Promise<void> {
 		await removeRuntimeHeartbeat();
 		log.info("[shutdown] Embedding cache flushed. Goodbye.");
 		clearTimeout(watchdog);
-		process.exit(0);
+		process.exit(exitCode);
 	} catch (err) {
 		log.error("[shutdown] Error during shutdown:", err);
 		process.exit(1);
