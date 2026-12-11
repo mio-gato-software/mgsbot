@@ -41,6 +41,17 @@ export async function writeStore<T>(
 ): Promise<void> {
 	// Protect even direct saves from overwriting a damaged or newer store.
 	await readStore(path, schema, () => value, version);
+	await writeLoadedStore(path, value, schema, wrapped, version);
+}
+
+/** Use only after reading the same store under its writer lock. */
+export async function writeLoadedStore<T>(
+	path: string,
+	value: T,
+	schema: z.ZodType<T>,
+	wrapped = false,
+	version = 1,
+): Promise<void> {
 	const validated = schema.parse(value);
 	await atomicWriteFile(
 		path,

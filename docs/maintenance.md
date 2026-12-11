@@ -27,7 +27,7 @@ Do not delete a prepared entry to retry its messages as a new chunk: that discar
 
 ## Backups and restoration
 
-Startup awaits a verified daily snapshot before embedding or personality migrations and before confidence decay. Subsequent backup checks run hourly. Snapshots live in `backups/YYYY-MM-DD/`; `.complete.json` records content hashes. Temporary files, the health snapshot and the regenerable embedding cache are excluded. Snapshot copying coordinates with asynchronous persistence in the bot so a journal and its stores are captured at one persistence boundary.
+Startup awaits a verified daily snapshot before embedding or personality migrations and before confidence decay. Hourly checks reuse the verification of the current daily snapshot within the same process. Each startup and newly published snapshot still receive full verification. Snapshots live in `backups/YYYY-MM-DD/`; `.complete.json` records content hashes. Temporary files, the health snapshot, regenerable embeddings and web evidence caches are excluded. Search budgets and promotion metrics remain in the snapshot. Snapshot copying coordinates with asynchronous persistence in the bot so a journal and its stores are captured at one persistence boundary.
 
 Only verified staging copies are renamed into the dated location. Interrupted staging directories are not completed backups. Legacy or incomplete dated directories are preserved under a hidden `.incomplete` name when replaced. Seven dated snapshots are retained; preserved incomplete directories are for manual inspection and cleanup.
 

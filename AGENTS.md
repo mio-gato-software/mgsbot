@@ -189,7 +189,7 @@ memory/                      ← Runtime data (gitignored)
   follow-ups.json            ← Pending/sent proactive follow-ups
   check-ins.json             ← Proactive check-in weekly slots and state per DM chat
   commitments.json           ← Versioned reminders/research, standing preferences, clarification drafts and receipts
-  embedding-cache.json       ← LRU cache of vector embeddings (max 5000, SHA256-keyed)
+  embedding-cache.sqlite     ← LRU cache of vector embeddings (max 5000, SHA256-keyed)
   embedding-config.json      ← Last embedding provider/model/dim used; startup re-embeds if this changes
   daily-weather.json         ← Ambient weather cached by bot-local date/period and reference-location configuration
   world-context/             ← Temporary shared headlines, per-chat search/page evidence and lookup budgets
@@ -239,7 +239,7 @@ Per-chat writes are serialized with `withChatLock()` (`src/memory/locks.ts`); st
 
 **Storage maintenance:** `MEMORY_DIR` defaults to `./memory`; `bun test` forces a disposable root through `tests/preload.ts`. Loaders validate legacy and v1 data and preserve damaged files by refusing writes. Backups are staged, hashed, verified, then published; startup awaits a verified daily snapshot before migrations. Daily confidence decay is checked hourly during continuous uptime. See `docs/maintenance.md` for recovery.
 
-**Embeddings** (`src/embeddings.ts`): Uses `EMBEDDING_PROVIDER` (`gemini-embedding-2` or `text-embedding-3-large`, both default 768-d). Disk-persisted LRU cache (max 5000 entries) at `memory/embedding-cache.json`, persisted every 60 seconds by the application lifecycle; importing the module starts no timer. Cache keys include model+dim so switching providers does not mix vectors. Startup compares `memory/embedding-config.json` to the current provider/model/dim and rewrites stale fact/episode vectors (`src/memory/reembed.ts`; disable with `AUTO_REEMBED=false`). Used for semantic fact dedup, episode relevance ranking, and memory retrieval.
+**Embeddings** (`src/embeddings.ts`): Uses `EMBEDDING_PROVIDER` (`gemini-embedding-2` or `text-embedding-3-large`, both default 768-d). SQLite LRU cache (max 5000 entries) at `memory/embedding-cache.sqlite`. New embeddings are written individually and recency is flushed by the application lifecycle. The previous JSON cache is imported once. Importing the module starts no timer. Cache keys include model+dim so switching providers does not mix vectors. Startup compares `memory/embedding-config.json` to the current provider/model/dim and rewrites stale fact/episode vectors (`src/memory/reembed.ts`; disable with `AUTO_REEMBED=false`). Used for semantic fact dedup, episode relevance ranking, and memory retrieval.
 
 **Identities** (`src/identities.ts`): Maps Telegram user IDs to canonical names with alias tracking. Handles name changes by adding old names as aliases. Prefix matching (e.g., the fictional "Lucía" matches "Lucía Ejemplo"). Used to link facts across name variations.
 

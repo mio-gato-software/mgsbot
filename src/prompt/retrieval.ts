@@ -15,6 +15,7 @@ import {
 	getRelevantFacts,
 	loadRelationshipMemory,
 } from "../memory/index.ts";
+import { loadSemanticStore } from "../memory/semantic.ts";
 import type {
 	ConversationMessage,
 	Episode,
@@ -148,6 +149,7 @@ export async function retrieveMemoryContext(
 		}
 	}
 
+	const snapshot = loadSemanticStore();
 	const [
 		relevantEpisodes,
 		facts,
@@ -167,6 +169,7 @@ export async function retrieveMemoryContext(
 			queryText: text,
 			maxCount: input.factLimit ?? 8,
 			chatId,
+			snapshot,
 		}),
 		getFactsForSubjects(
 			subjects,
@@ -174,6 +177,7 @@ export async function retrieveMemoryContext(
 			chatId,
 			subjectUserIds,
 			identities,
+			snapshot,
 		),
 		getPermanentFacts({
 			queryText: text,
@@ -183,6 +187,7 @@ export async function retrieveMemoryContext(
 			filterPersonFacts: subjects.length > 0 || subjectUserIds.length > 0,
 			identities,
 			chatId,
+			snapshot,
 		}),
 		loadRelationshipMemory(chatId),
 		getRelevantChapters(

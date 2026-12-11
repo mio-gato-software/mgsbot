@@ -9,7 +9,7 @@ import {
 	rename,
 	rm,
 } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { getDateString } from "./bot-time.ts";
 import { log } from "./logger.ts";
 import { withPersistenceLock } from "./persistence-coordination.ts";
@@ -23,10 +23,18 @@ const BACKUP_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const MANIFEST = ".complete.json";
 const EXCLUDED_FILES = new Set([
 	"embedding-cache.json",
+	"embedding-cache.sqlite",
+	"embedding-cache.sqlite-journal",
 	HEARTBEAT_FILENAME,
 	MANIFEST,
 ]);
 const inProgress = new Map<string, Promise<void>>();
+const verifiedInProcess = new Map<string, string>();
+const REBUILDABLE_WORLD_CACHE = new Set([
+	"chats",
+	"pages.json",
+	"headlines.json",
+]);
 
 type Manifest = Record<string, string>;
 async function manifestFor(root: string, relative = ""): Promise<Manifest> {
@@ -104,7 +112,15 @@ async function snapshot(
 	const date = options.date ?? getDateString();
 	if (!BACKUP_DATE_REGEX.test(date)) throw new Error("Invalid backup date");
 	const dest = join(backups, date);
-	if (await verifyMemoryBackup(dest)) return;
+	if (
+		verifiedInProcess.get(backups) === date &&
+		existsSync(join(dest, MANIFEST))
+	)
+		return;
+	if (await verifyMemoryBackup(dest)) {
+		verifiedInProcess.set(backups, date);
+		return;
+	}
 	const staging = join(backups, `.${date}.${randomUUID()}.tmp`);
 	await mkdir(staging, { recursive: true });
 	try {
@@ -118,10 +134,19 @@ async function snapshot(
 					continue;
 				await (options.copy ?? cp)(join(source, entry), join(staging, entry), {
 					recursive: true,
-					filter: (path) =>
-						!EXCLUDED_FILES.has(basename(path)) &&
-						!path.endsWith(".tmp") &&
-						resolve(path) !== backups,
+					filter: (path) => {
+						const [parent, child] = relative(source, path).split(/[\\/]/u);
+						return (
+							!EXCLUDED_FILES.has(basename(path)) &&
+							!(
+								parent === "world-context" &&
+								child &&
+								REBUILDABLE_WORLD_CACHE.has(child)
+							) &&
+							!path.endsWith(".tmp") &&
+							resolve(path) !== backups
+						);
+					},
 				});
 			}
 		});
@@ -135,6 +160,7 @@ async function snapshot(
 		if (existsSync(dest))
 			await rename(dest, join(backups, `.${date}.incomplete.${randomUUID()}`));
 		await rename(staging, dest);
+		verifiedInProcess.set(backups, date);
 		log.info(`[backup] Verified memory snapshot: ${dest}`);
 	} finally {
 		await rm(staging, { recursive: true, force: true });

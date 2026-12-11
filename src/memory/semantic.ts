@@ -15,7 +15,7 @@ import {
 	normalizeName,
 } from "./queries.ts";
 import { factsSchema } from "./schemas.ts";
-import { readStore, writeStore } from "./storage.ts";
+import { readStore, writeLoadedStore, writeStore } from "./storage.ts";
 
 export const SEMANTIC_PATH = memoryPath("semantic.json");
 
@@ -240,12 +240,14 @@ export async function saveSemanticStore(facts: SemanticFact[]): Promise<void> {
 export async function addSemanticFacts(
 	newFacts: SemanticFact[],
 ): Promise<void> {
+	if (!newFacts.length) return;
 	await withSemanticLock(async () => {
 		const [store, identities] = await Promise.all([
 			loadSemanticStore(),
 			loadIdentityStore(),
 		]);
 		const now = Date.now();
+		let changed = false;
 
 		for (const rawNewFact of newFacts) {
 			const newFact = normalizeFactShape(rawNewFact);
@@ -256,6 +258,7 @@ export async function addSemanticFacts(
 				)
 			)
 				continue;
+			changed = true;
 			const partition = semanticFactPartition(newFact);
 			const comparable = store.filter(
 				(existing) => semanticFactPartition(existing) === partition,
@@ -342,7 +345,8 @@ export async function addSemanticFacts(
 			}
 		}
 
-		await saveSemanticStore(store);
+		if (changed)
+			await writeLoadedStore(SEMANTIC_PATH, store, factsSchema, true);
 	});
 }
 
@@ -435,9 +439,10 @@ export async function getRelevantFacts(
 		maxCount?: number;
 		queryText?: string;
 		chatId?: number;
+		snapshot?: Promise<readonly SemanticFact[]>;
 	},
 ): Promise<SemanticFact[]> {
-	const store = await loadSemanticStore();
+	const store = await (options?.snapshot ?? loadSemanticStore());
 	if (store.length === 0) return [];
 
 	const maxCount = options?.maxCount ?? 15;
@@ -508,9 +513,10 @@ export async function getFactsForSubjects(
 	chatId?: number,
 	userIds?: number[],
 	identities?: IdentityStore,
+	snapshot?: Promise<readonly SemanticFact[]>,
 ): Promise<SemanticFact[]> {
 	const [store, identityStore] = await Promise.all([
-		loadSemanticStore(),
+		snapshot ?? loadSemanticStore(),
 		identities ? Promise.resolve(identities) : loadIdentityStore(),
 	]);
 
@@ -588,14 +594,13 @@ export function applyRetrievalReinforcement(
 		}
 		const lastRecalled = fact.lastRecalledAt ?? fact.lastConfirmed;
 		if (now - lastRecalled < REINFORCEMENT_MIN_INTERVAL_MS) continue;
-		fact.lastRecalledAt = now;
 		const ceiling = reinforcementCeiling(fact, now);
-		if (fact.confidence < ceiling) {
-			fact.confidence = Math.min(
-				ceiling,
-				fact.confidence + REINFORCEMENT_CONFIDENCE_BUMP,
-			);
-		}
+		if (fact.confidence >= ceiling) continue;
+		fact.lastRecalledAt = now;
+		fact.confidence = Math.min(
+			ceiling,
+			fact.confidence + REINFORCEMENT_CONFIDENCE_BUMP,
+		);
 		changed++;
 	}
 	return changed;
@@ -606,7 +611,7 @@ export async function reinforceRecalledFacts(factIds: string[]): Promise<void> {
 	await withSemanticLock(async () => {
 		const store = await loadSemanticStore();
 		if (applyRetrievalReinforcement(store, factIds) > 0) {
-			await saveSemanticStore(store);
+			await writeLoadedStore(SEMANTIC_PATH, store, factsSchema, true);
 		}
 	});
 }
@@ -622,10 +627,11 @@ export async function getPermanentFacts(
 		filterPersonFacts?: boolean;
 		identities?: IdentityStore;
 		chatId?: number;
+		snapshot?: Promise<readonly SemanticFact[]>;
 	} = {},
 ): Promise<SemanticFact[]> {
 	const [store, identityStore] = await Promise.all([
-		loadSemanticStore(),
+		options.snapshot ?? loadSemanticStore(),
 		options.identities
 			? Promise.resolve(options.identities)
 			: loadIdentityStore(),

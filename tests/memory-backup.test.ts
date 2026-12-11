@@ -52,10 +52,16 @@ test("incomplete copies are replaced, temporary files excluded, restored data va
 	await mkdir(dest, { recursive: true });
 	await writeFile(join(memoryDir, "semantic.failed.tmp"), "partial");
 	await writeFile(join(memoryDir, "runtime-health.json"), "{}");
+	await writeFile(join(memoryDir, "embedding-cache.sqlite"), "cache");
+	await mkdir(join(memoryDir, "world-context"), { recursive: true });
+	await writeFile(join(memoryDir, "world-context", "pages.json"), "cache");
+	await writeFile(join(memoryDir, "world-context", "budget.json"), "budget");
 	await runMemoryBackup({ memoryDir, date: "2040-01-02" });
 	const files = await readdir(dest);
 	expect(files).not.toContain("semantic.failed.tmp");
 	expect(files).not.toContain("runtime-health.json");
+	expect(files).not.toContain("embedding-cache.sqlite");
+	expect(await readdir(join(dest, "world-context"))).toEqual(["budget.json"]);
 	const restore = await fixture();
 	await cp(dest, restore, { recursive: true });
 	expect(
