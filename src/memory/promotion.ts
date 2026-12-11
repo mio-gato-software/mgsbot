@@ -261,79 +261,112 @@ export async function promoteToMemoryReliably(
 	await drainPromotionSpool(chatId);
 }
 
-const spoolDrainsInProgress = new Set<number>();
+const spoolDrainsInProgress = new Map<
+	number,
+	{ rerun: boolean; flushNarrative: boolean }
+>();
 
-/**
- * Retry spooled chunks for a chat. Concurrent drains for the same chat are
- * skipped (not queued): chunk removal is keyed by id, but skipping avoids
- * promoting the same chunk twice before the first removal lands.
- */
+/** Coalesce notifications while keeping at most one writer for each chat's spool. */
 export async function drainPromotionSpool(
 	chatId: number,
 	dependencies = defaultPromotionDependencies,
 	options: { flushNarrative?: boolean } = {},
 ): Promise<void> {
-	if (spoolDrainsInProgress.has(chatId)) return;
-	spoolDrainsInProgress.add(chatId);
+	const current = spoolDrainsInProgress.get(chatId);
+	if (current) {
+		current.rerun = true;
+		current.flushNarrative ||= options.flushNarrative === true;
+		return;
+	}
+	const drain = {
+		rerun: false,
+		flushNarrative: options.flushNarrative === true,
+	};
+	const failures = new Set<string>();
+	spoolDrainsInProgress.set(chatId, drain);
 	try {
-		const chunks = await loadPromotionSpool(chatId);
-		for (const chunk of chunks) {
-			if (chunk.failed) continue;
+		do {
+			drain.rerun = false;
+			await drainPromotionPass(
+				chatId,
+				dependencies,
+				drain.flushNarrative,
+				failures,
+			);
+		} while (drain.rerun);
+	} finally {
+		spoolDrainsInProgress.delete(chatId);
+	}
+}
+
+async function drainPromotionPass(
+	chatId: number,
+	dependencies: typeof defaultPromotionDependencies,
+	flushNarrative: boolean,
+	failures: Set<string>,
+): Promise<void> {
+	const chunks = await loadPromotionSpool(chatId);
+	for (const chunk of chunks) {
+		if (chunk.failed || failures.has(chunk.id)) continue;
+		try {
+			await withChatLock(chatId, () =>
+				commitSpooledRemoval(chatId, chunk.messages),
+			);
+			await promoteToMemory(chatId, chunk.messages, {
+				minImportance: chunk.minImportance,
+				source: chunk.source,
+				retried: chunk.attempts > 0,
+				chunk,
+				dependencies,
+			});
+			const pending = (await loadPromotionSpool(chatId)).find(
+				(item) => item.id === chunk.id,
+			);
+			if (!pending?.prepared) await dependencies.complete(chatId, chunk.id);
+		} catch (err) {
+			failures.add(chunk.id);
+			await recordFailure(chatId, chunk, err);
+		}
+	}
+	const pending = (await loadPromotionSpool(chatId)).filter(
+		(chunk) =>
+			!chunk.failed &&
+			!failures.has(chunk.id) &&
+			chunk.prepared?.effectsApplied,
+	);
+	const months = new Map<string, SpooledChunk[]>();
+	for (const chunk of pending) {
+		if (!chunk.prepared) continue;
+		const month = botNow(chunk.prepared.episode.timestamp).format("YYYY-MM");
+		const group = months.get(month) ?? [];
+		group.push(chunk);
+		months.set(month, group);
+	}
+	for (const group of months.values()) {
+		for (let i = 0; i < group.length; i += NARRATIVE_BATCH_SIZE) {
+			const batch = group.slice(i, i + NARRATIVE_BATCH_SIZE);
+			const due =
+				flushNarrative ||
+				batch.length >= NARRATIVE_BATCH_SIZE ||
+				batch.some(
+					(chunk) =>
+						chunk.reason === "inactivity-wipe" ||
+						Date.now() - chunk.spooledAt >= NARRATIVE_MAX_WAIT_MS ||
+						(chunk.prepared?.episode.importance ?? 0) >= 4 ||
+						!!chunk.prepared?.narrative,
+				);
+			if (!due) continue;
 			try {
-				await withChatLock(chatId, () =>
-					commitSpooledRemoval(chatId, chunk.messages),
-				);
-				await promoteToMemory(chatId, chunk.messages, {
-					minImportance: chunk.minImportance,
-					source: chunk.source,
-					retried: chunk.attempts > 0,
-					chunk,
-					dependencies,
-				});
-				const pending = (await loadPromotionSpool(chatId)).find(
-					(item) => item.id === chunk.id,
-				);
-				if (!pending?.prepared) await dependencies.complete(chatId, chunk.id);
-			} catch (err) {
-				await recordFailure(chatId, chunk, err);
-			}
-		}
-		const pending = (await loadPromotionSpool(chatId)).filter(
-			(chunk) => !chunk.failed && chunk.prepared?.effectsApplied,
-		);
-		const months = new Map<string, SpooledChunk[]>();
-		for (const chunk of pending) {
-			if (!chunk.prepared) continue;
-			const month = botNow(chunk.prepared.episode.timestamp).format("YYYY-MM");
-			const group = months.get(month) ?? [];
-			group.push(chunk);
-			months.set(month, group);
-		}
-		for (const group of months.values()) {
-			for (let i = 0; i < group.length; i += NARRATIVE_BATCH_SIZE) {
-				const batch = group.slice(i, i + NARRATIVE_BATCH_SIZE);
-				const due =
-					options.flushNarrative ||
-					batch.length >= NARRATIVE_BATCH_SIZE ||
-					batch.some(
-						(chunk) =>
-							chunk.reason === "inactivity-wipe" ||
-							Date.now() - chunk.spooledAt >= NARRATIVE_MAX_WAIT_MS ||
-							(chunk.prepared?.episode.importance ?? 0) >= 4 ||
-							!!chunk.prepared?.narrative,
-					);
-				if (!due) continue;
-				try {
-					await updateNarrativeMemory(chatId, batch, dependencies);
-					for (const chunk of batch)
-						await dependencies.complete(chatId, chunk.id);
-				} catch (error) {
-					for (const chunk of batch) await recordFailure(chatId, chunk, error);
+				await updateNarrativeMemory(chatId, batch, dependencies);
+				for (const chunk of batch)
+					await dependencies.complete(chatId, chunk.id);
+			} catch (error) {
+				for (const chunk of batch) {
+					failures.add(chunk.id);
+					await recordFailure(chatId, chunk, error);
 				}
 			}
 		}
-	} finally {
-		spoolDrainsInProgress.delete(chatId);
 	}
 }
 

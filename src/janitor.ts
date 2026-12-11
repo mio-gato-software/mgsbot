@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { type FactRetirement, reviewFactCluster } from "./ai/evaluation.ts";
+import { getDateString } from "./bot-time.ts";
 import { type IdentityStore, loadIdentityStore } from "./identities.ts";
 import { log } from "./logger.ts";
 import { withSemanticLock } from "./memory/locks.ts";
@@ -123,11 +124,10 @@ export async function runSemanticJanitor(
 	factsRetired: number;
 }> {
 	const now = options.now ?? Date.now();
-	const today = new Date(now).toISOString().slice(0, 10);
+	const today = getDateString(now);
 	if (lastJanitorDate === today) {
 		return { clustersReviewed: 0, factsRetired: 0 };
 	}
-	lastJanitorDate = today;
 
 	const [store, identities] = await Promise.all([
 		loadSemanticStore(),
@@ -138,27 +138,28 @@ export async function runSemanticJanitor(
 		reviewStateSchema,
 		() => ({}),
 	);
-	const clusters = [...clusterFactsBySubject(store, now, identities).entries()]
-		.filter(
-			([key, facts]) =>
-				facts.length >= MIN_CLUSTER_SIZE &&
-				reviewed[key] !== factClusterFingerprint(facts),
-		)
-		.sort((a, b) => b[1].length - a[1].length)
-		.slice(0, MAX_CLUSTERS_PER_RUN);
-
-	let clustersReviewed = 0;
-	let factsRetired = 0;
-
-	for (const [key, facts] of clusters) {
-		const candidates = facts
+	const reviewCandidates = (facts: SemanticFact[]) =>
+		facts
 			.slice()
 			.sort(
 				(a, b) =>
 					(b.lastConfirmed ?? b.createdAt) - (a.lastConfirmed ?? a.createdAt),
 			)
 			.slice(0, MAX_FACTS_PER_CLUSTER);
+	const clusters = [...clusterFactsBySubject(store, now, identities).entries()]
+		.filter(([, facts]) => facts.length >= MIN_CLUSTER_SIZE)
+		.sort((a, b) => b[1].length - a[1].length)
+		.map(([key, facts]) => ({ key, candidates: reviewCandidates(facts) }))
+		.filter(
+			({ key, candidates }) =>
+				reviewed[key] !== factClusterFingerprint(candidates),
+		)
+		.slice(0, MAX_CLUSTERS_PER_RUN);
 
+	let clustersReviewed = 0;
+	let factsRetired = 0;
+
+	for (const { key, candidates } of clusters) {
 		let retirements: FactRetirement[];
 		try {
 			retirements = await (options.review ?? reviewFactCluster)({
@@ -181,10 +182,12 @@ export async function runSemanticJanitor(
 			// Re-read inside the lock: promotions may have changed the store
 			// while the LLM call was in flight.
 			const freshStore = await loadSemanticStore();
+			const currentCluster = () =>
+				clusterFactsBySubject(freshStore, now, identities).get(key) ?? [];
+			const candidateFingerprint = factClusterFingerprint(candidates);
 			const clusterUnchanged =
-				factClusterFingerprint(
-					clusterFactsBySubject(freshStore, now, identities).get(key) ?? [],
-				) === factClusterFingerprint(facts);
+				factClusterFingerprint(reviewCandidates(currentCluster())) ===
+				candidateFingerprint;
 			// Do not apply a stale review to facts changed while the model was running.
 			const unchangedIds = new Set(
 				freshStore
@@ -208,11 +211,13 @@ export async function runSemanticJanitor(
 				factsRetired += retired;
 				await saveSemanticStore(freshStore);
 			}
+			// If retirement exposes older facts, the next maintenance pass sees a different window.
+			const remaining = currentCluster().filter((fact) =>
+				reviewedIds.has(fact.id),
+			);
 			reviewed[key] = clusterUnchanged
-				? factClusterFingerprint(
-						clusterFactsBySubject(freshStore, now, identities).get(key) ?? [],
-					)
-				: factClusterFingerprint(facts);
+				? factClusterFingerprint(remaining)
+				: candidateFingerprint;
 		});
 	}
 
@@ -222,5 +227,6 @@ export async function runSemanticJanitor(
 			`[janitor] Reviewed ${clustersReviewed} cluster(s), retired ${factsRetired} fact(s)`,
 		);
 	}
+	if (clustersReviewed === clusters.length) lastJanitorDate = today;
 	return { clustersReviewed, factsRetired };
 }

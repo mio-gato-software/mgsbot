@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "../ai/core.ts";
+import { parseModelJson } from "../ai/model-json.ts";
 import {
 	CHARACTER_COHERENCE,
 	configuredCharacter,
@@ -16,7 +17,6 @@ import {
 	reviewCreativeNovelty,
 } from "./behavior-novelty.ts";
 import { dateSchema } from "./calendar.ts";
-import { parseModelJson } from "./model-json.ts";
 import type { BehaviorEvent, ConditionalBehavior } from "./schema.ts";
 
 const eventSchema = z.strictObject({

@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { generateBackgroundResponse } from "../ai/core.ts";
+import { parseModelJson } from "../ai/model-json.ts";
 import { classifyCreativeNovelty } from "../ai/typed-classifier.ts";
 import { withDeadline } from "../operation-deadline.ts";
-import { parseModelJson } from "./model-json.ts";
 
 export interface CreativeHistory {
 	text: string;

@@ -1,6 +1,7 @@
 import type { Api } from "grammy";
 import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "../ai/core.ts";
+import { parseModelJson } from "../ai/model-json.ts";
 import { alertOwner, errorSummary } from "../alerts.ts";
 import { BOT_TZ } from "../bot-time.ts";
 import { logBotMessage } from "../chat-logger.ts";
@@ -33,7 +34,6 @@ import {
 } from "./calendar.ts";
 import { deliverScheduledMessage, type ScheduledMessage } from "./delivery.ts";
 import { generateScheduledImage } from "./image.ts";
-import { parseModelJson } from "./model-json.ts";
 import { renewalButtons, runRenewalNotices } from "./renewal.ts";
 import { allowedCommitmentChat, commitmentsEnabled } from "./requests.ts";
 import { MAX_SCHEDULED_REPORT_CHARS, type ScheduledTask } from "./schema.ts";
