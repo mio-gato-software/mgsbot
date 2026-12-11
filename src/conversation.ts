@@ -1,6 +1,7 @@
 import { trackBackground } from "./background-tasks.ts";
-import { drainPromotionSpool } from "./memory/promotion.ts";
 import { retrieveMemoryContext } from "./prompt/retrieval.ts";
+import { prepareTurn, recordReply } from "./turn-memory.ts";
+import { finishTurn, prepareAgenda } from "./turn-stages.ts";
 
 export {
 	drainPromotionSpool,
@@ -28,9 +29,9 @@ import {
 	resolveCharacterPreferenceTurn,
 } from "./character-preference-turn.ts";
 import { startChatAction } from "./chat-actions.ts";
-import { logBotMessage, logUserMessage } from "./chat-logger.ts";
+import { logBotMessage } from "./chat-logger.ts";
 import { checkAndSendTaskBehaviors } from "./commitments/behavior-runner.ts";
-import type { ReviewReportDraft } from "./commitments/requests.ts";
+
 import { handleCommitmentRequest } from "./commitments/requests.ts";
 import {
 	generateScheduledDelivery,
@@ -38,12 +39,7 @@ import {
 } from "./commitments/runner.ts";
 import type { ScheduledTask } from "./commitments/schema.ts";
 import { loadConfig } from "./config.ts";
-import {
-	checkAndCancelResolvedFollowUps,
-	detectAndStoreFollowUps,
-} from "./follow-ups.ts";
-import { wrapForwardedContent } from "./handlers/routing.ts";
-import { registerIdentity } from "./identities.ts";
+import { isGroupChat, normalizeTurn } from "./handlers/telegram-context.ts";
 import {
 	formatImageDimensions,
 	getMessageImage,
@@ -52,17 +48,9 @@ import {
 	readImageDimensions,
 	selectRecentImage,
 } from "./image-context.ts";
-import { shouldGenerateImageNow } from "./image-scheduler.ts";
 import { log } from "./logger.ts";
 import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
-import {
-	addMessageToSensory,
-	loadSensory,
-	passivePromotionBar,
-	reinforceRecalledFacts,
-	saveSensory,
-	withChatLock,
-} from "./memory/index.ts";
+import { reinforceRecalledFacts } from "./memory/index.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
@@ -72,7 +60,7 @@ import {
 import { assembleSystemPrompt } from "./prompt/assemble.ts";
 import { buildPromptContext } from "./prompt/context.ts";
 import { buildMessages } from "./prompt/history.ts";
-import { isFullAccessActive, isSimpleAssistantMode } from "./prompt/modes.ts";
+import { capabilities, isSimpleAssistantMode } from "./prompt/modes.ts";
 import { getChatProviderInfo } from "./providers/index.ts";
 import type { MediaAttachment } from "./providers/types.ts";
 import { ResearchFailure, researchFailureNotice } from "./research-failure.ts";
@@ -81,11 +69,7 @@ import { type SendResponseResult, sendResponse } from "./response-processor.ts";
 import { crossedSelfieDelivery, selfieContext } from "./selfie-continuity.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
 import { isTtsAvailable } from "./tts/index.ts";
-import type {
-	ConversationMessage,
-	MentionType,
-	SensoryBuffer,
-} from "./types.ts";
+import type { MentionType, SensoryBuffer } from "./types.ts";
 import { type ConversationWeatherContext, weatherService } from "./weather.ts";
 import {
 	type ConversationWebContext,
@@ -93,33 +77,10 @@ import {
 } from "./web-conversation.ts";
 import { worldContext } from "./world-context.ts";
 
-export function isGroupChat(ctx: Context): boolean {
-	const type = ctx.chat?.type;
-	return type === "group" || type === "supergroup";
-}
-
-export function getUserDisplayName(ctx: Context): string {
-	const user = ctx.from;
-	if (!user) return "Unknown";
-	return user.first_name && user.last_name
-		? `${user.first_name} ${user.last_name}`
-		: (user.first_name ?? user.username ?? "Unknown");
-}
-
-function getUserInfo(ctx: Context): {
-	userId: number | undefined;
-	username: string | undefined;
-} {
-	const user = ctx.from;
-	if (!user) return { userId: undefined, username: undefined };
-	return { userId: user.id, username: user.username };
-}
-
-function ownTurnText(ctx: Context, transcription?: string): string | undefined {
-	if (!ctx.message || ctx.message.forward_origin) return undefined;
-	return transcription ?? ctx.message.text ?? ctx.message.caption;
-}
-
+export {
+	getUserDisplayName,
+	isGroupChat,
+} from "./handlers/telegram-context.ts";
 export interface ConversationOptions {
 	mentionType?: MentionType;
 	botOff?: boolean;
@@ -136,7 +97,10 @@ export interface ConversationOptions {
 	/** Current speaker's own transcription, never a quoted audio or page body. */
 	directUserText?: string;
 }
+
 export interface ConversationDependencies {
+	prepareTurn?: typeof prepareTurn;
+	recordReply?: typeof recordReply;
 	repeatedSelfie: typeof classifyRepeatedSelfie;
 	generate: typeof generateResponse;
 	getGroupReplyFallback?: () => typeof generateResponse | undefined;
@@ -275,17 +239,24 @@ export async function processConversation(
 	let result: SendResponseResult | null;
 	let deliveredReportId: string | undefined;
 	try {
-		// Register identity for this user
-		const { userId, username } = getUserInfo(ctx);
-		const directUserText = ownTurnText(ctx, options.directUserText);
-		const storedUserContent = wrapForwardedContent(ctx, userName, userContent);
-		if (userId) {
-			await registerIdentity(userId, userName, username);
-		}
-
+		// Normalize authored input separately from quoted or forwarded context.
+		const turn = normalizeTurn(
+			ctx,
+			userContent,
+			userName,
+			options.directUserText,
+		);
+		const { userId, username, directUserText } = turn;
 		// Load sensory buffer and append the user turn atomically per chat.
-		const incomingImage = getMessageImage(ctx);
-		const botReplyImage = !incomingImage ? getRepliedBotImage(ctx) : undefined;
+		if (!capabilities.media) {
+			userImagePath = undefined;
+			mediaAttachment = undefined;
+		}
+		const incomingImage = capabilities.media ? getMessageImage(ctx) : undefined;
+		const botReplyImage =
+			capabilities.media && !incomingImage
+				? getRepliedBotImage(ctx)
+				: undefined;
 		if (botReplyImage) {
 			userImagePath = undefined;
 			mediaAttachment = undefined;
@@ -293,85 +264,19 @@ export async function processConversation(
 		if (options.groupQuestion) userImagePath = undefined;
 		if (incomingImage && !incomingImage.dimensions && userImagePath)
 			incomingImage.dimensions = await readImageDimensions(userImagePath);
-		const userTurnAlreadyRecorded = options?.userTurnAlreadyRecorded === true;
-		const { buffer, overflow, allowPhotoRequest, shouldGenImage } =
-			await withChatLock(chatId, async () => {
-				const buf = await loadSensory(chatId);
-				const allowPhotoRequest =
-					!options.groupQuestion && buf.allowPhotoRequest === true;
-				const previousTarget = buf.imageTargetTime;
-				const previousWeek = buf.imageTargetDate;
-				const shouldGenImage =
-					!isSimpleAssistantMode &&
-					!options.groupQuestion &&
-					(isFullAccessActive() || shouldGenerateImageNow(buf));
-				if (userTurnAlreadyRecorded) {
-					if (
-						buf.imageTargetTime !== previousTarget ||
-						buf.imageTargetDate !== previousWeek
-					) {
-						await saveSensory(buf);
-					}
-					return {
-						buffer: buf,
-						overflow: null,
-						allowPhotoRequest,
-						shouldGenImage,
-					};
-				}
-				const userMessage: ConversationMessage = {
-					role: "user",
-					name: userName,
-					userId,
-					content: storedUserContent,
-					userText: directUserText,
-					userTextVerified: directUserText === undefined ? undefined : true,
-					timestamp: Date.now(),
-					image: incomingImage,
-				};
-				const overflow = await addMessageToSensory(buf, userMessage);
-				return { buffer: buf, overflow, allowPhotoRequest, shouldGenImage };
-			});
-		if (!userTurnAlreadyRecorded) {
-			trackBackground(
-				"chat-log",
-				logUserMessage(chatId, userName, storedUserContent),
-			);
-		}
-
-		// Promote overflow to memory in background (spooled for retry on failure)
-		if (overflow) {
-			trackBackground("promotion", drainPromotionSpool(chatId));
-		}
-
-		// Follow-up detection and cancellation (DMs only, background)
-		if (!isGroupChat(ctx) && directUserText?.trim()) {
-			const sourceMessageAt =
-				buffer.messages.findLast((m) => m.role === "user")?.timestamp ??
-				Date.now();
-			trackBackground(
-				"follow-up-cancel",
-				checkAndCancelResolvedFollowUps(
-					chatId,
-					directUserText,
-					sourceMessageAt,
-				),
-			);
-			const recentText = buffer.messages
-				.filter((m) => m.role === "user" && m.userTextVerified === true)
-				.map((m) => m.userText)
-				.join("\n");
-			trackBackground(
-				"follow-up-detect",
-				detectAndStoreFollowUps(
-					chatId,
-					recentText,
-					directUserText,
-					sourceMessageAt,
-				),
-			);
-		}
-
+		const { buffer, allowPhotoRequest, shouldGenImage } = await (
+			dependencies.prepareTurn ?? prepareTurn
+		)(
+			chatId,
+			turn,
+			{
+				kind: "respond",
+				alreadyRecorded: options.userTurnAlreadyRecorded,
+				groupQuestion: options.groupQuestion,
+				group: isGroupChat(ctx),
+			},
+			incomingImage,
+		);
 		const skipHistoricalContext =
 			options.skipHistoricalContext || options.groupQuestion;
 		// Recover the latest photo independently of text-history truncation. Never
@@ -451,85 +356,33 @@ export async function processConversation(
 							}
 						}
 					: undefined;
-		let taskResponse: string | undefined;
-		let taskDelivery: ScheduledMessage | undefined;
-		let reviewDraft: ReviewReportDraft | undefined;
-		let executedTask: ScheduledTask | undefined;
-		let recordReportPhoto: ((messageId: number) => Promise<void>) | undefined;
-		const commitmentContext =
-			!options.groupAutoReply &&
-			!options.groupQuestion &&
-			userId &&
-			ctx.message &&
-			!ctx.message.forward_origin
-				? await dependencies.commitments(
-						{
-							chatId,
-							userId,
-							userName,
-							messageId: ctx.message.message_id,
-							text: directUserText ?? "",
-							replyContext: ctx.message.reply_to_message && {
-								messageId: ctx.message.reply_to_message.message_id,
-								text: (
-									ctx.message.reply_to_message.text ??
-									ctx.message.reply_to_message.caption ??
-									""
-								).slice(0, 4000),
-								isBot: ctx.message.reply_to_message.from?.id === ctx.me.id,
-							},
-							referenceImage: layoutReference && {
-								size: imageSize,
-								description: botReplyImage
-									? undefined
-									: description?.slice(0, 1200),
-							},
-							recentConversation: buffer.messages.slice(-7, -1).map((m) => ({
-								role: m.role,
-								name: m.name,
-								userId: m.userId,
-								reportTaskId: m.role === "model" ? m.reportTaskId : undefined,
-								text: (m.role === "user"
-									? (m.userText ?? "")
-									: m.content
-								).slice(0, 600),
-							})),
-							voice: !!options.directUserText && isVoiceMessage === true,
-						},
-						undefined,
-						{
-							onReportReview: (review) => {
-								reviewDraft = review;
-							},
-							describeReference: describeLayout,
-							reply: (text) => {
-								taskResponse = text;
-							},
-							run: async (task, recordPhoto) => {
-								try {
-									const delivery = await dependencies.scheduled(task);
-									taskDelivery =
-										typeof delivery === "string"
-											? { text: delivery }
-											: delivery;
-									taskResponse = taskDelivery.text;
-									executedTask = task;
-									recordReportPhoto = recordPhoto;
-								} catch (error) {
-									currentOperationSignal()?.throwIfAborted();
-									log.error("[agenda] Manual report failed:", error);
-									await alertOwner("manual-report", errorSummary(error));
-									taskResponse = researchFailureNotice(error);
-								}
-							},
-						},
-					)
-				: "";
+		const agenda = await prepareAgenda(
+			{
+				turn,
+				options,
+				chatId,
+				messages: buffer.messages,
+				agenda: capabilities.agenda,
+				referenceImage: layoutReference && {
+					size: imageSize,
+					description: botReplyImage ? undefined : description?.slice(0, 1200),
+				},
+				describeLayout,
+				reportFailure: async (error) => {
+					currentOperationSignal()?.throwIfAborted();
+					log.error("[agenda] Manual report failed:", error);
+					await alertOwner("manual-report", errorSummary(error));
+					return researchFailureNotice(error);
+				},
+			},
+			dependencies,
+		);
+		const { context: commitmentContext, reviewDraft } = agenda;
 		const lastSelfie =
 			!isSimpleAssistantMode &&
 			!options.groupQuestion &&
 			directUserText &&
-			taskResponse === undefined
+			agenda.taskResponse === undefined
 				? buffer.lastSelfie
 				: undefined;
 		const messageId = ctx.message?.message_id;
@@ -555,7 +408,7 @@ export async function processConversation(
 			if (repeat) return false;
 			uncertainOverlap = repeat === null;
 		}
-		let responseText = taskResponse;
+		let responseText = agenda.taskResponse;
 		if (responseText === undefined) {
 			const preferenceInput = characterPreferenceInput(
 				ctx,
@@ -641,7 +494,7 @@ export async function processConversation(
 				fallbackGenerate,
 				web: dependencies.web,
 				weather: dependencies.weather,
-				useCachedContext: !skipHistoricalContext,
+				useCachedContext: capabilities.durableMemory && !skipHistoricalContext,
 				interceptFirstLookup:
 					reviewDraft &&
 					(async (proposal) => {
@@ -664,7 +517,7 @@ export async function processConversation(
 			}
 			if (deferred) {
 				await deferred();
-				responseText = taskResponse ?? responseText;
+				responseText = agenda.taskResponse ?? responseText;
 			}
 			if (renderedFactIds.size)
 				trackBackground(
@@ -675,7 +528,7 @@ export async function processConversation(
 		// Refresh ambient news only during active use, without delaying this reply or
 		// sending a bulletin. The shared service limits this to one attempt per day.
 		if (
-			taskResponse === undefined &&
+			agenda.taskResponse === undefined &&
 			dependencies.web.isEnabled() &&
 			!isSimpleAssistantMode &&
 			!skipHistoricalContext
@@ -687,31 +540,39 @@ export async function processConversation(
 		result = await dependencies.send({
 			ctx,
 			responseText,
-			lastSelfie: taskResponse === undefined ? lastSelfie : undefined,
+			lastSelfie: agenda.taskResponse === undefined ? lastSelfie : undefined,
 			requestText: directUserText,
 			uncertainOverlap,
-			preparedImage: taskDelivery?.image,
-			preparedImageOnly: taskDelivery?.delivery === "image_only",
-			shouldGenImage: taskResponse === undefined && shouldGenImage,
+			preparedImage: agenda.taskDelivery?.image,
+			preparedImageOnly: agenda.taskDelivery?.delivery === "image_only",
+			shouldGenImage: agenda.taskResponse === undefined && shouldGenImage,
 			allowPhotoRequest,
 			buffer,
 			isGroup: isGroupChat(ctx),
 			userImagePath,
 			chatAction: typing,
 		});
-		if (result?.sent) deliveredReportId = executedTask?.id;
-		if (result?.preparedPhotoId && recordReportPhoto)
-			await recordReportPhoto(result.preparedPhotoId).catch(() =>
-				log.warn("[agenda] Could not record delivered report photo reference"),
-			);
+		if (result?.sent) deliveredReportId = agenda.executedTask?.id;
+		if (result?.preparedPhotoId && agenda.recordReportPhoto)
+			await agenda
+				.recordReportPhoto(result.preparedPhotoId)
+				.catch(() =>
+					log.warn(
+						"[agenda] Could not record delivered report photo reference",
+					),
+				);
 		if (
 			result?.sent &&
-			executedTask &&
-			taskDelivery?.observation &&
+			agenda.executedTask &&
+			agenda.taskDelivery?.observation &&
 			dependencies.behaviors
 		)
 			await dependencies
-				.behaviors(ctx.api, executedTask, taskDelivery.observation)
+				.behaviors(
+					ctx.api,
+					agenda.executedTask,
+					agenda.taskDelivery.observation,
+				)
 				.catch(() =>
 					log.warn(
 						"[behaviors] Conditional action failed after manual report delivery",
@@ -738,32 +599,9 @@ export async function processConversation(
 		if (recoveredImagePath) await cleanupFile(recoveredImagePath);
 	}
 
-	// Save bot response to sensory buffer (only if non-silenced and non-empty)
-	const didRespond = result?.sent === true;
-	if (result && didRespond && result.cleanedText.trim()) {
-		const botMessage: ConversationMessage = {
-			role: "model",
-			telegramMessageId: result.telegramMessageId,
-			content: result.cleanedText,
-			reportTaskId: deliveredReportId,
-			timestamp: Date.now(),
-		};
-		// Serialize per chat: a concurrent user turn arriving right now must not
-		// race with this append. Reload the buffer under the lock so we don't
-		// clobber its state with the stale in-memory copy.
-		const botOverflow = await withChatLock(chatId, async () => {
-			const fresh = await loadSensory(chatId);
-			return addMessageToSensory(fresh, botMessage);
-		});
-		trackBackground("chat-log", logBotMessage(chatId, result.cleanedText));
-
-		// Promote bot overflow too (spooled for retry on failure)
-		if (botOverflow) {
-			trackBackground("promotion", drainPromotionSpool(chatId));
-		}
-	}
-
-	return didRespond;
+	return finishTurn(result, deliveredReportId, (message) =>
+		(dependencies.recordReply ?? recordReply)(chatId, message),
+	);
 }
 
 export async function observeConversationTurn(
@@ -775,39 +613,11 @@ export async function observeConversationTurn(
 	const chatId = ctx.chat?.id;
 	if (!chatId) return;
 
-	const { userId, username } = getUserInfo(ctx);
-	const userText = ownTurnText(ctx, transcription);
-	const storedUserContent = wrapForwardedContent(ctx, userName, userContent);
-	if (userId) {
-		await registerIdentity(userId, userName, username);
-	}
-
-	const overflow = await withChatLock(chatId, async () => {
-		const buffer = await loadSensory(chatId);
-		const userMessage: ConversationMessage = {
-			role: "user",
-			name: userName,
-			userId,
-			content: storedUserContent,
-			userText,
-			userTextVerified: userText === undefined ? undefined : true,
-			timestamp: Date.now(),
-			image: getMessageImage(ctx),
-		};
-		return addMessageToSensory(buffer, userMessage, {
-			minImportance: passivePromotionBar(),
-			source: "passive",
-		});
-	});
-	trackBackground(
-		"chat-log",
-		logUserMessage(chatId, userName, storedUserContent),
+	const turn = normalizeTurn(ctx, userContent, userName, transcription);
+	await prepareTurn(
+		chatId,
+		turn,
+		{ kind: "observe" },
+		capabilities.media ? getMessageImage(ctx) : undefined,
 	);
-
-	// Passively witnessed messages (the bot wasn't addressed) still get a shot
-	// at long-term memory, but only above a higher importance bar so ambient
-	// group noise doesn't accumulate.
-	if (overflow) {
-		trackBackground("promotion", drainPromotionSpool(chatId));
-	}
 }

@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveLegacyClassifierProvider } from "../src/ai/platform.ts";
 
+import { requireImageRuntime } from "../src/runtime-check.ts";
+
+requireImageRuntime();
+
 // Always replace inherited configuration: bun test must never mutate live memory.
 const root = mkdtempSync(join(tmpdir(), "mgsbot-tests-"));
 process.env.MEMORY_DIR = root;

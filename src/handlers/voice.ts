@@ -13,6 +13,7 @@ import {
 import { log } from "../logger.ts";
 import { downloadAndTranscribe } from "../media-handlers.ts";
 import { isTimeoutError } from "../operation-deadline.ts";
+import { capabilities } from "../prompt/modes.ts";
 import { audioFailureReply } from "../telegram-delivery.ts";
 import { safeMediaExtension } from "../utils.ts";
 import {
@@ -104,6 +105,7 @@ async function routeTranscribedVoice(
 export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 	// Voice messages
 	bot.on("message:voice", async (ctx) => {
+		if (!capabilities.media) return;
 		const userName = getUserDisplayName(ctx);
 		const route = await resolveMediaRoute(ctx, ctx.message.caption, userName);
 		const isGroup = isGroupChat(ctx);
@@ -155,6 +157,7 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 
 	// Audio files
 	bot.on("message:audio", async (ctx) => {
+		if (!capabilities.media) return;
 		const userName = getUserDisplayName(ctx);
 		const route = await resolveMediaRoute(ctx, ctx.message.caption, userName);
 		if (

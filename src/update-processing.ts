@@ -1,5 +1,6 @@
 import { run, sequentialize } from "@grammyjs/runner";
 import { type Bot, Context } from "grammy";
+import type { Update } from "grammy/types";
 import { isBotOff, isSleepingHour } from "./bot-state.ts";
 import { ChatUpdateQueue } from "./chat-update-queue.ts";
 import { loadConfig } from "./config.ts";
@@ -13,6 +14,7 @@ import {
 } from "./operation-deadline.ts";
 import { type RuntimeHealth, UPDATE_CONCURRENCY } from "./runtime-health.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
+import { UpdateInbox } from "./update-inbox.ts";
 
 function canSendTimeoutNotice(ctx: Context): boolean {
 	if (!ctx.message || isBotOff()) return false;
@@ -86,24 +88,65 @@ export function startBotRunner(bot: Bot<Context>, health: RuntimeHealth) {
 	const queue = new ChatUpdateQueue(UPDATE_CONCURRENCY, 100, async (error) =>
 		bot.errorHandler(error as Parameters<typeof bot.errorHandler>[0]),
 	);
-	const runner = run(
-		{
-			init: () => bot.init(),
-			api: bot.api,
-			errorHandler: (error: unknown) => log.error("[polling]", error),
-			handleUpdate: async (update: Parameters<typeof bot.handleUpdate>[0]) => {
-				const chat = new Context(update, bot.api, bot.botInfo).chat;
-				const accepted = queue.enqueue(
-					chat ? String(chat.id) : `update:${update.update_id}`,
-					() => bot.handleUpdate(update),
-				);
-				intake.add(accepted);
+	let inbox: UpdateInbox | undefined;
+	const allowed = (update: Update) => {
+		const ctx = new Context(update, bot.api, bot.botInfo);
+		return ctx.chat?.type === "private"
+			? ctx.from?.id === Number(process.env.OWNER_USER_ID)
+			: (ctx.chat?.type === "group" || ctx.chat?.type === "supergroup") &&
+					ctx.chat.id === Number(process.env.ALLOWED_GROUP_ID);
+	};
+	async function handleUpdate(update: Update) {
+		const chat = new Context(update, bot.api, bot.botInfo).chat;
+		const persisted = allowed(update);
+		const accepted = queue.enqueue(
+			chat ? String(chat.id) : `update:${update.update_id}`,
+			async () => {
+				if (health.isStopping()) return;
+				if (!persisted) return bot.handleUpdate(update);
+				const store = inbox;
+				if (!store?.start(update.update_id)) return;
 				try {
-					await accepted;
-				} finally {
-					intake.delete(accepted);
+					await bot.handleUpdate(update);
+					store.finish(
+						update.update_id,
+						health.isStopping() ? "uncertain" : "done",
+					);
+				} catch (error) {
+					store.finish(update.update_id, "uncertain");
+					throw error;
 				}
 			},
+		);
+		intake.add(accepted);
+		try {
+			await accepted;
+		} finally {
+			intake.delete(accepted);
+		}
+	}
+	const runner = run(
+		{
+			init: async () => {
+				await bot.init();
+				inbox = new UpdateInbox(bot.botInfo.id);
+				const { pending, interrupted } = inbox.recover(allowed);
+				if (interrupted)
+					log.warn(
+						`[updates] ${interrupted} interrupted turns with uncertain effects, replay suppressed`,
+					);
+				for (const update of pending) await handleUpdate(update);
+			},
+			api: {
+				getUpdates: async (...args: Parameters<typeof bot.api.getUpdates>) => {
+					const updates = await bot.api.getUpdates(...args);
+					if (!inbox) throw new Error("Telegram inbox unavailable");
+					inbox.admit(updates, allowed);
+					return updates;
+				},
+			},
+			errorHandler: (error: unknown) => log.error("[polling]", error),
+			handleUpdate,
 		},
 		{
 			sink: { concurrency: UPDATE_CONCURRENCY },
@@ -120,6 +163,8 @@ export function startBotRunner(bot: Bot<Context>, health: RuntimeHealth) {
 				await Promise.allSettled([...intake]);
 			}
 			await health.drain();
+			inbox?.close();
+			inbox = undefined;
 		},
 	};
 }

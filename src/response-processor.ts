@@ -15,7 +15,11 @@ import {
 	isTimeoutError,
 	throwIfOperationCancelled,
 } from "./operation-deadline.ts";
-import { isFullAccessActive, isSimpleAssistantMode } from "./prompt/modes.ts";
+import {
+	capabilities,
+	isFullAccessActive,
+	isSimpleAssistantMode,
+} from "./prompt/modes.ts";
 import { buildReplyOptions, parseResponse } from "./response-plan.ts";
 import { withMarkdownFallback } from "./telegram-delivery.ts";
 import { textToSpeech } from "./tts/index.ts";
@@ -170,8 +174,8 @@ export async function sendResponse(
 		allowPhotoRequest,
 	} = options;
 	const plan = parseResponse(options.responseText, {
-		allowImages: shouldGenImage || allowPhotoRequest,
-		allowImageEdits: !!userImagePath,
+		allowImages: capabilities.media && (shouldGenImage || allowPhotoRequest),
+		allowImageEdits: capabilities.media && !!userImagePath,
 		allowSpeech: !isSimpleAssistantMode,
 		hasDeliveredSelfie: !!options.lastSelfie && !isSimpleAssistantMode,
 	});
@@ -184,7 +188,7 @@ export async function sendResponse(
 	let bufferDirty = false;
 	if (options.preparedImageOnly && !options.preparedImage)
 		throw new Error("Image-only report has no prepared image");
-	if (options.preparedImage) {
+	if (options.preparedImage && capabilities.media) {
 		chatAction?.update("upload_photo");
 		const photo = await ctx.replyWithPhoto(
 			new InputFile(options.preparedImage, "report.png"),

@@ -11,8 +11,8 @@ import {
 import { pulseTypingBeforeSend } from "./chat-actions.ts";
 import {
 	ACTIVE_CONVERSATION_MS,
+	deferCheckIn,
 	getRecentFollowUpEvents,
-	wasFollowUpSentToday,
 } from "./follow-ups.ts";
 import { log } from "./logger.ts";
 import {
@@ -24,9 +24,11 @@ import {
 import { drainPromotionSpool } from "./memory/promotion.ts";
 import { checkInsSchema } from "./memory/schemas.ts";
 import { readStore, writeStore } from "./memory/storage.ts";
+import { CHECK_INS_PATH, reserveProactive } from "./proactive-delivery.ts";
 import { assembleSystemPrompt } from "./prompt/assemble.ts";
 import { buildPromptContext } from "./prompt/context.ts";
 import { buildMessages } from "./prompt/history.ts";
+import { capabilities } from "./prompt/modes.ts";
 import { retrieveMemoryContext } from "./prompt/retrieval.ts";
 import { memoryPath } from "./runtime-paths.ts";
 import {
@@ -40,7 +42,6 @@ import type {
 } from "./types.ts";
 import { isFileNotFound } from "./utils.ts";
 
-const CHECK_INS_PATH = memoryPath("check-ins.json");
 const SENSORY_DIR = memoryPath("sensory");
 
 const POSTPONE_MS = 60 * 60 * 1000; // 1 hour
@@ -69,7 +70,9 @@ async function loadCheckIns(): Promise<CheckInState[]> {
 }
 
 async function saveCheckIns(states: CheckInState[]): Promise<void> {
-	await writeStore(CHECK_INS_PATH, states, checkInsSchema, true);
+	await withCheckInsLock(() =>
+		writeStore(CHECK_INS_PATH, states, checkInsSchema, true),
+	);
 }
 
 // --- Scheduling ---
@@ -304,6 +307,7 @@ How your message should sound:
 
 // --- Main Loop ---
 
+let checkInTickRunning = false;
 export async function checkAndSendCheckIns(
 	api: Api,
 	isBotOff: () => boolean,
@@ -330,9 +334,9 @@ export async function checkAndSendCheckIns(
 		Number.parseInt(process.env.CHECK_INS_PER_WEEK ?? "2", 10) || 2,
 	);
 
-	// Hold the check-ins lock for the whole cycle so overlapping ticks (or any
-	// future writer) can't clobber slot status changes with a stale array.
-	await withCheckInsLock(async () => {
+	if (!capabilities.proactive || checkInTickRunning) return;
+	checkInTickRunning = true;
+	try {
 		const states = await loadCheckIns();
 		const currentWeekStart = getWeekStart(clock());
 		let changed = false;
@@ -374,8 +378,8 @@ export async function checkAndSendCheckIns(
 			if (!pendingSlot) continue;
 
 			// Guard: follow-up already sent today
-			if (await wasFollowUpSentToday(now)) {
-				log.debug("[check-ins] Follow-up sent today, skipping check-in");
+			if (await deferCheckIn(chatId, now)) {
+				log.debug("[check-ins] Follow-up due or sent today, skipping check-in");
 				continue;
 			}
 
@@ -422,6 +426,7 @@ export async function checkAndSendCheckIns(
 				unansweredStreak >= 1 ? ["memory_callback"] : [],
 			);
 
+			let release: (() => boolean) | undefined;
 			const previousSentAt = state.lastSentTimestamp;
 			const previousStreak = state.unansweredStreak;
 			try {
@@ -440,6 +445,8 @@ export async function checkAndSendCheckIns(
 				// Send the message (brief typing pulse first — a person types for a
 				// moment before hitting send)
 				await dependencies.pulse(api, chatId);
+				release = reserveProactive(chatId);
+				if (!release || (await deferCheckIn(chatId, clock()))) continue;
 				if (
 					isBotOff() ||
 					isSleepingHour() ||
@@ -505,11 +512,15 @@ export async function checkAndSendCheckIns(
 					state.unansweredStreak = previousStreak;
 					changed = true;
 				}
+			} finally {
+				release?.();
 			}
 		}
 
 		if (changed) await saveCheckIns(states);
-	});
+	} finally {
+		checkInTickRunning = false;
+	}
 }
 
 // --- Initialization ---

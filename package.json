@@ -36,6 +36,7 @@
 		"typescript": "7.0.2"
 	},
 	"private": true,
+	"packageManager": "bun@1.4.2",
 	"scripts": {
 		"start": "bun run index.ts",
 		"dev": "bun --watch run index.ts",
@@ -49,6 +50,7 @@
 		"memory:stats": "bun run scripts/memory-stats.ts",
 		"promote:stats": "bun run scripts/promotion-stats.ts",
 		"test": "bun test",
+		"check:architecture": "bun scripts/check-architecture.ts",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"lint:fix": "biome check --write .",

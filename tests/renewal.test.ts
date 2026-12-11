@@ -350,3 +350,20 @@ test("over-month renewal fails atomically; cancelled tasks and expired buttons c
 	await runRenewalNotices(services);
 	expect(sent).toHaveLength(0);
 });
+
+test("a response arriving before the renewal send returns survives finalization", async () => {
+	now = localTime("2026-11-20", "07:00");
+	await runRenewalNotices({
+		...services,
+		deliver: async (candidate) => {
+			await answerRenewal(
+				store,
+				candidate.chatId,
+				7,
+				`rn:${candidate.id}:${candidate.expiresAt.toString(36)}:no`,
+				now,
+			);
+		},
+	});
+	expect((await task()).renewalNotice?.status).toBe("declined");
+});

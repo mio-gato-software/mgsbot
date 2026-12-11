@@ -594,8 +594,14 @@ export class CommitmentStore {
 				} else {
 					for (const id of action.ids) {
 						const entry = owned(id);
-						if (action.type === "cancel") entry.status = "cancelled";
-						else {
+						if (action.type === "cancel") {
+							entry.status = "cancelled";
+							if (
+								"schedule" in entry &&
+								entry.lastOccurrence?.status === "preparing"
+							)
+								entry.lastOccurrence.status = "failed";
+						} else {
 							if (!("schedule" in entry) || entry.schedule.frequency === "once")
 								throw new Error(
 									"Solo se renuevan tareas recurrentes. Para un aviso puntual, pide una nueva fecha.",
