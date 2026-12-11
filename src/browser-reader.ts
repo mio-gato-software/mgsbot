@@ -1,10 +1,15 @@
 import { z } from "zod";
+import { readBoundedDownload } from "./bounded-download.ts";
 import {
 	browserProvider,
 	localBrowserEndpoint,
 	localBrowserSocket,
 } from "./browser-config.ts";
-import { abortableDelay, requestSignal } from "./operation-deadline.ts";
+import {
+	abortable,
+	abortableDelay,
+	requestSignal,
+} from "./operation-deadline.ts";
 import { requestPinnedWebPage } from "./pinned-web-request.ts";
 import {
 	assertPublicUrl,
@@ -56,11 +61,19 @@ export function connectBrowser(
 			pending.clear();
 			socket.close();
 		};
+		const abort = () => {
+			if (socket.readyState !== WebSocket.OPEN) return fail();
+			const error = new Error("Browser command timed out");
+			for (const item of pending.values()) item.reject(error);
+			pending.clear();
+		};
 		const connection: BrowserProtocol = {
 			onEvent: () => {},
 			send(method, params = {}, sessionId) {
 				if (socket.readyState !== WebSocket.OPEN)
 					return Promise.reject(new Error("Browser disconnected"));
+				if (signal.aborted && method !== "Target.disposeBrowserContext")
+					return Promise.reject(new Error("Browser command timed out"));
 				return new Promise((resolve, reject) => {
 					const id = ++sequence;
 					pending.set(id, { resolve, reject, method });
@@ -72,10 +85,10 @@ export function connectBrowser(
 		socket.onopen = () => resolve(connection);
 		socket.onerror = fail;
 		socket.onclose = () => {
-			signal.removeEventListener("abort", fail);
+			signal.removeEventListener("abort", abort);
 			fail();
 		};
-		signal.addEventListener("abort", fail, { once: true });
+		signal.addEventListener("abort", abort, { once: true });
 		socket.onmessage = (event) => {
 			try {
 				const message = JSON.parse(String(event.data));
@@ -130,7 +143,8 @@ export async function renderPublicPage(
 	let contextId: string | undefined;
 	let protocol: BrowserProtocol | undefined;
 	let sessionId: string | undefined;
-	const signal = requestSignal(45000);
+	const controller = new AbortController();
+	const signal = AbortSignal.any([requestSignal(45000), controller.signal]);
 	const headers = {
 		"Content-Type": "application/json",
 		"X-BB-API-Key": apiKey,
@@ -148,7 +162,10 @@ export async function renderPublicPage(
 					redirect: "error",
 				},
 			);
-			if (!response.ok) throw new Error("Local browser unavailable");
+			if (!response.ok) {
+				await response.body?.cancel().catch(() => {});
+				throw new Error("Local browser unavailable");
+			}
 			const info = z
 				.object({ webSocketDebuggerUrl: z.string() })
 				.parse(JSON.parse(await readLimitedBody(response)));
@@ -166,7 +183,10 @@ export async function renderPublicPage(
 					browserSettings: { recordSession: false, logSession: false },
 				}),
 			});
-			if (!response.ok) throw new Error("Browser session unavailable");
+			if (!response.ok) {
+				await response.body?.cancel().catch(() => {});
+				throw new Error("Browser session unavailable");
+			}
 			const session = sessionSchema.parse(await response.json());
 			sessionId = session.id;
 			const endpoint = new URL(session.connectUrl);
@@ -186,6 +206,7 @@ export async function renderPublicPage(
 		let requests = 0;
 		let mainTargetId = "";
 		const work = new Set<Promise<unknown>>();
+		const activeResources = new Set<Promise<void>>();
 		const configure = async (id: string) => {
 			frames.add(id);
 			await cdp.send(
@@ -218,6 +239,7 @@ export async function renderPublicPage(
 					});
 			}
 			if (method !== "Fetch.requestPaused" || !id) return;
+			let resource: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 			try {
 				if (
 					++requests > 160 ||
@@ -225,6 +247,11 @@ export async function renderPublicPage(
 					["Image", "Media", "Font"].includes(params.resourceType)
 				)
 					throw new Error("Resource excluded");
+				while (activeResources.size >= 8)
+					await abortable(Promise.race(activeResources), signal);
+				signal.throwIfAborted();
+				resource = Promise.withResolvers<void>();
+				activeResources.add(resource.promise);
 				const target = new URL(params.request.url);
 				const addresses = await services.validate(target);
 				const response = await services.request(
@@ -232,7 +259,11 @@ export async function renderPublicPage(
 					addresses,
 					AbortSignal.any([signal, AbortSignal.timeout(10000)]),
 				);
-				const body = await readLimitedBody(response);
+				const body = await readBoundedDownload(
+					response,
+					2_000_000,
+					"Browser resource",
+				);
 				await cdp.send(
 					"Fetch.fulfillRequest",
 					{
@@ -244,7 +275,7 @@ export async function renderPublicPage(
 									!["content-length", "transfer-encoding"].includes(name),
 							)
 							.map(([name, value]) => ({ name, value })),
-						body: Buffer.from(body).toString("base64"),
+						body: body.toString("base64"),
 					},
 					id,
 				);
@@ -256,6 +287,11 @@ export async function renderPublicPage(
 						id,
 					)
 					.catch(() => {});
+			} finally {
+				if (resource) {
+					activeResources.delete(resource.promise);
+					resource.resolve();
+				}
 			}
 		};
 		cdp.onEvent = (method, params, id) => {
@@ -308,8 +344,12 @@ export async function renderPublicPage(
 				.catch((): Params => ({}));
 			const parsed = snapshotSchema.safeParse(result.result?.value);
 			if (parsed.success && parsed.data.content.trim()) {
-				await services.validate(new URL(parsed.data.url));
-				pages.push(parsed.data);
+				try {
+					await services.validate(new URL(parsed.data.url));
+					pages.push(parsed.data);
+				} catch {
+					signal.throwIfAborted();
+				}
 			}
 		}
 		const first = pages[0];
@@ -327,6 +367,8 @@ export async function renderPublicPage(
 				"Bounded snapshot after JavaScript loading; no logins, clicks or forms. Some widgets may be incomplete. Missing data does not establish why it is unavailable.",
 		};
 	} finally {
+		controller.abort();
+		if (protocol) protocol.onEvent = () => {};
 		if (protocol && contextId) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([

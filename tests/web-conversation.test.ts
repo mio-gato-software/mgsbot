@@ -407,3 +407,38 @@ async function captureResearchFailure(
 		return researchFailureNotice(error);
 	}
 }
+
+test("a slow page leaves usable evidence from the same lookup batch", async () => {
+	const service = web();
+	service.isReadEnabled = () => true;
+	service.read = async (_chat, url) => {
+		if (url.endsWith("/slow")) return new Promise(() => {});
+		return "Fast page confirms the schedule.";
+	};
+	let calls = 0;
+	const result = await generateWithWebSearch(
+		{
+			systemPrompt: "Bot",
+			messages: [{ role: "user", content: "¿A qué hora empieza?" }],
+			chatId: 1,
+			web: service,
+			announce: async () => {},
+			generate: async (_system, messages) => {
+				if (calls++ === 0)
+					return '[WEB_READ]{"urls":["https://example.com/slow","https://example.com/fast"],"notice":"Ya reviso."}[/WEB_READ]';
+				expect(messages.at(-1)?.content).toContain(
+					"Fast page confirms the schedule.",
+				);
+				expect(messages.at(-1)?.content).toContain("Page reading failed");
+				return "Empieza a las 7.";
+			},
+		},
+		{
+			now: () => performance.now(),
+			timeoutMs: 2000,
+			finalReserveMs: 500,
+			stepTimeoutMs: 100,
+		},
+	);
+	expect(result).toBe("Empieza a las 7.");
+});

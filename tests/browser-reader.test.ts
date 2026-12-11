@@ -37,7 +37,10 @@ afterEach(() => {
 		else process.env[key] = value;
 	}
 });
-function fixture(resourceUrl = "https://example.com/scores.js") {
+function fixture(
+	resourceUrl = "https://example.com/scores.js",
+	bytes = Buffer.from("score data"),
+) {
 	const commands: string[] = [];
 	const calls: { method: string; params: unknown }[] = [];
 	const fetched: string[] = [];
@@ -83,7 +86,7 @@ function fixture(resourceUrl = "https://example.com/scores.js") {
 					},
 				};
 			if (method === "Fetch.fulfillRequest")
-				expect(params?.body).toBe(Buffer.from("score data").toString("base64"));
+				expect(params?.body).toBe(bytes.toString("base64"));
 			return {};
 		},
 	};
@@ -104,7 +107,7 @@ function fixture(resourceUrl = "https://example.com/scores.js") {
 		request: (async (url, addresses) => {
 			pinned.push(url.href);
 			expect(addresses[0]?.address).toBe("93.184.215.14");
-			return new Response("score data");
+			return new Response(bytes);
 		}) as typeof browserReaderServices.request,
 		wait: async () => {},
 	};
@@ -120,6 +123,39 @@ test("rendering extracts DOM after loading and releases both socket and remote s
 	expect(f.commands).not.toContain("Target.closeTarget");
 	expect(f.closed()).toBe(true);
 	expect(f.fetched.at(-1)).toEndWith("/00000000-0000-4000-8000-000000000001");
+});
+
+test("preserves resource bytes and ignores an unavailable frame", async () => {
+	const bytes = Buffer.from([0xe9, 0x20, 0x63]);
+	const f = fixture("https://example.com/scores.js", bytes);
+	const protocol = await f.services.connect();
+	const send = protocol.send.bind(protocol);
+	protocol.send = async (method, params, id) => {
+		if (method === "Page.navigate") {
+			protocol.onEvent("Target.attachedToTarget", {
+				targetInfo: { type: "iframe", targetId: "frame" },
+				sessionId: "frame",
+			});
+		}
+		if (method === "Runtime.evaluate" && id === "frame")
+			return {
+				result: {
+					value: {
+						url: "about:blank",
+						title: "",
+						content: "Widget",
+						links: [],
+					},
+				},
+			};
+		return send(method, params, id);
+	};
+	const page = await renderPublicPage("https://example.com/", f.services);
+	expect(page.content).toContain("Rendered scores");
+	expect(page.frameUrls).toEqual(["https://example.com/"]);
+	expect(
+		f.calls.find((entry) => entry.method === "Fetch.fulfillRequest")?.params,
+	).toMatchObject({ body: bytes.toString("base64") });
 });
 test("private initial URLs never create a remote session", async () => {
 	const f = fixture();
@@ -170,7 +206,7 @@ test("CDP transport correlates replies, redacts remote errors and aborts pending
 		websocket: {
 			message(socket, raw) {
 				const { id, method } = JSON.parse(String(raw));
-				if (method === "echo")
+				if (method === "echo" || method === "Target.disposeBrowserContext")
 					socket.send(JSON.stringify({ id, result: { ok: true } }));
 				if (method === "fail")
 					socket.send(
@@ -192,7 +228,10 @@ test("CDP transport correlates replies, redacts remote errors and aborts pending
 		);
 		const pending = connection.send("hang");
 		controller.abort();
-		await expect(pending).rejects.toThrow("closed or timed out");
+		await expect(pending).rejects.toThrow("timed out");
+		await expect(
+			connection.send("Target.disposeBrowserContext"),
+		).resolves.toEqual({ ok: true });
 	} finally {
 		connection?.close();
 		server.stop(true);
