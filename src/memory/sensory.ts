@@ -23,10 +23,21 @@ function sensoryPath(chatId: number): string {
 	return `${SENSORY_DIR}/${chatId}.json`;
 }
 
+function rememberLastUserMessage(buffer: SensoryBuffer): void {
+	for (const message of buffer.messages) {
+		if (message.role === "user")
+			buffer.lastUserMessageAt = Math.max(
+				buffer.lastUserMessageAt ?? 0,
+				message.timestamp,
+			);
+	}
+}
+
 export async function loadSensory(chatId: number): Promise<SensoryBuffer> {
 	try {
 		const data = await readFile(sensoryPath(chatId), "utf-8");
 		const buffer = sensorySchema.parse(unwrapVersioned(JSON.parse(data)));
+		rememberLastUserMessage(buffer);
 
 		// Clear messages if inactive for > 3 days. The remainder is spooled for
 		// episode promotion instead of being discarded — the last messages before
@@ -72,6 +83,7 @@ export async function persistInactivityWipe(chatId: number): Promise<void> {
 	try {
 		const data = await readFile(sensoryPath(chatId), "utf-8");
 		const buffer = sensorySchema.parse(unwrapVersioned(JSON.parse(data)));
+		rememberLastUserMessage(buffer);
 		if (
 			buffer.messages.length === 0 ||
 			Date.now() - buffer.lastActivity <= INACTIVITY_THRESHOLD_MS
@@ -88,6 +100,7 @@ export async function persistInactivityWipe(chatId: number): Promise<void> {
 }
 
 export async function saveSensory(buffer: SensoryBuffer): Promise<void> {
+	rememberLastUserMessage(buffer);
 	buffer.lastActivity = Date.now();
 	buffer.schemaVersion = CURRENT_SCHEMA_VERSION;
 	await writeStore(sensoryPath(buffer.chatId), buffer, sensorySchema);
@@ -125,6 +138,7 @@ export async function addMessageToSensory(
 	options: { minImportance?: number; source?: PromotionSource } = {},
 ): Promise<ConversationMessage[] | null> {
 	buffer.messages.push({ ...message, id: message.id ?? randomUUID() });
+	rememberLastUserMessage(buffer);
 	buffer.messageCountSincePromotion++;
 
 	let overflow: ConversationMessage[] | null = null;
@@ -173,6 +187,7 @@ export async function commitSpooledRemoval(
 		() => null,
 	);
 	if (!buffer) return;
+	rememberLastUserMessage(buffer);
 	const ids = new Set(messages.map(messageIdentity));
 	const remaining = buffer.messages.filter(
 		(message) => !ids.has(messageIdentity(message)),
