@@ -265,20 +265,19 @@ export async function runTaskBehaviors(
 						`[behaviors] ${behavior.id}: ${attempted ? "delivery" : "generation"} failed: ${errorSummary(error)}`,
 					);
 					await services.store.transaction((state) => {
-						const receipt = state.tasks
-							.find((t) => t.id === task.id)
-							?.behaviorEvents?.find(
-								(e) => e.behaviorId === behavior.id && e.eventKey === event.key,
-							);
+						const affectedTask = state.tasks.find((t) => t.id === task.id);
+						const receipt = affectedTask?.behaviorEvents?.find(
+							(e) => e.behaviorId === behavior.id && e.eventKey === event.key,
+						);
 						if (receipt && receipt.updatedAt === claimedAt) {
 							receipt.status = attempted ? "unknown" : "failed";
 							if (
 								attempted &&
-								current?.kind === "event_watch" &&
-								current.status === "active"
+								affectedTask?.kind === "event_watch" &&
+								affectedTask.status === "active"
 							) {
-								current.status = "completed";
-								current.nextRunAt = undefined;
+								affectedTask.status = "completed";
+								affectedTask.nextRunAt = undefined;
 							}
 							receipt.updatedAt = services.now();
 						}

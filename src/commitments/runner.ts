@@ -32,6 +32,7 @@ import {
 } from "./calendar.ts";
 import { deliverScheduledMessage, type ScheduledMessage } from "./delivery.ts";
 import { generateScheduledImage } from "./image.ts";
+import { parseModelJson } from "./model-json.ts";
 import { renewalButtons, runRenewalNotices } from "./renewal.ts";
 import { allowedCommitmentChat, commitmentsEnabled } from "./requests.ts";
 import { MAX_SCHEDULED_REPORT_CHARS, type ScheduledTask } from "./schema.ts";
@@ -138,7 +139,7 @@ export async function reviewScheduledReport(
 						)
 						.max(12),
 				})
-				.parse(JSON.parse(output));
+				.parse(parseModelJson(output));
 			return (
 				result.checks
 					.filter((check) => check.kind === "facts")

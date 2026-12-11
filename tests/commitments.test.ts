@@ -10,6 +10,7 @@ import {
 } from "../src/commitments/calendar.ts";
 import {
 	handleCommitmentRequest,
+	isDeferredWebRequest,
 	writtenDomains,
 } from "../src/commitments/requests.ts";
 import { interpretationSchema } from "../src/commitments/schema.ts";
@@ -451,19 +452,56 @@ test("written bare domains are accepted and the screenshot request bypasses page
 	);
 });
 
-test("a failed interpretation retains typed links and a short follow-up can finish after restart", async () => {
-	const first = await handleCommitmentRequest(input, {
+test("ordinary chat does not become a pending agenda request after a model failure", async () => {
+	const result = await handleCommitmentRequest(
+		{ ...input, text: "Se ve bien el cielo." },
+		{
+			store,
+			now: () => now,
+			interpret: async () => {
+				throw new Error("provider unavailable");
+			},
+		},
+	);
+	expect(result).toContain("Respond normally");
+	expect((await store.read()).pending).toEqual([]);
+});
+
+test("fenced link routing is accepted and outages leave ordinary links available", async () => {
+	expect(
+		await isDeferredWebRequest(
+			input.text,
+			async () => '  \n```json\n{"defer":true}\n```\n',
+		),
+	).toBe(true);
+	expect(
+		await isDeferredWebRequest(input.text, async () => {
+			throw new Error("provider unavailable");
+		}),
+	).toBe(false);
+});
+
+test("a failed interpretation preserves an already recognized draft and its written links", async () => {
+	await handleCommitmentRequest(input, {
 		store,
 		now: () => now,
-		interpret: async () => {
-			throw new SyntaxError("invalid JSON");
-		},
+		interpret: async () =>
+			plan([], { clarification: "¿A qué hora lo quieres?" }),
 	});
-	expect(first).toContain("retained");
+	await handleCommitmentRequest(
+		{ ...input, messageId: 2, text: "A la misma hora" },
+		{
+			store,
+			now: () => now,
+			interpret: async () => {
+				throw new SyntaxError("invalid JSON");
+			},
+		},
+	);
 	expect((await store.read()).pending[0]?.writtenText).toBe(input.text);
 	const reloaded = new CommitmentStore(store.path, () => now);
 	const result = await handleCommitmentRequest(
-		{ ...input, messageId: 2, text: "Están pegadas en el texto las URL" },
+		{ ...input, messageId: 3, text: "Están pegadas en el texto las URL" },
 		{
 			store: reloaded,
 			now: () => now,
@@ -531,12 +569,13 @@ test("failed voice interpretation never upgrades the transcript to written evide
 			},
 		},
 	);
-	expect((await store.read()).pending[0]?.writtenText).toBe("");
+	expect((await store.read()).pending).toEqual([]);
 	const result = await handleCommitmentRequest(
 		{ ...input, text: "Sí, hazlo", messageId: 2 },
 		{ store, now: () => now, interpret: async () => plan([action()]) },
 	);
-	expect(result).toContain("Nothing saved");
+	expect(result).toContain("No agenda change was confirmed");
+	expect((await store.read()).pending).toEqual([]);
 	expect((await store.read()).tasks).toHaveLength(0);
 });
 
@@ -1131,7 +1170,9 @@ test("only a grounded repeat in this chat can claim a saved report from a propos
 		expect(runs).toBe(0);
 		await handle?.();
 		expect(runs).toBe(kind === "run" ? 1 : 0);
-		expect(replies).toBe(kind === "independent" || kind === "run" ? 0 : 1);
+		expect(replies).toBe(
+			["independent", "run", "error"].includes(kind) ? 0 : 1,
+		);
 		if (kind === "run") {
 			await handle?.();
 			expect(runs).toBe(1);

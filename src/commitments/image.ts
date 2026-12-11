@@ -16,6 +16,7 @@ import { withDeadline } from "../operation-deadline.ts";
 import { GeminiChatProvider } from "../providers/gemini.ts";
 import { OpenAIChatProvider } from "../providers/openai.ts";
 import type { ChatMessage } from "../providers/types.ts";
+import { parseModelJson } from "./model-json.ts";
 import {
 	type ReportImage,
 	reportImageSchema,
@@ -44,7 +45,7 @@ export async function planScheduledImage(
 				"scheduled-image-plan",
 			);
 			try {
-				return imagePlanSchema.parse(JSON.parse(output)).image;
+				return imagePlanSchema.parse(parseModelJson(output)).image;
 			} catch (error) {
 				if (attempt > 0) throw error;
 				messages.push(
@@ -120,7 +121,7 @@ async function reviewMobileReport(
 			},
 		],
 	);
-	return layoutReviewSchema.parse(JSON.parse(output));
+	return layoutReviewSchema.parse(parseModelJson(output));
 }
 
 export async function generateScheduledImage(

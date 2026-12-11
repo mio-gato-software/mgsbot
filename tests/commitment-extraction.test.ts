@@ -146,7 +146,7 @@ test("schema repair is bounded and never invents a task on repeated failure", as
 	expect(generate).toHaveBeenCalledTimes(2);
 });
 
-test("deferred links use the model rather than command words and fail without prefetching", async () => {
+test("deferred link routing uses the model and falls back to ordinary link handling", async () => {
 	const { isDeferredWebRequest } = await import(
 		"../src/commitments/requests.ts"
 	);
@@ -164,6 +164,6 @@ test("deferred links use the model rather than command words and fail without pr
 			"Lee este artículo sobre tareas: https://example.com",
 		),
 	).toBe(false);
-	expect(await isDeferredWebRequest("https://example.com")).toBe(true);
+	expect(await isDeferredWebRequest("https://example.com")).toBe(false);
 	expect(generate).toHaveBeenCalledTimes(3);
 });

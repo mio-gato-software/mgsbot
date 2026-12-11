@@ -53,6 +53,8 @@ let outcome: "matched" | "not_matched" | "unknown";
 let observations: number;
 let sleeping: boolean;
 let alerts: string[];
+let deliveryFails: boolean;
+let statusAfterEffects: string | undefined;
 beforeEach(async () => {
 	now = localTime("2026-11-14", "09:00");
 	root = await mkdtemp(join(tmpdir(), "bot-event-watch-"));
@@ -61,6 +63,8 @@ beforeEach(async () => {
 	outcome = "unknown";
 	observations = 0;
 	sleeping = false;
+	deliveryFails = false;
+	statusAfterEffects = undefined;
 	sent = [];
 	alerts = [];
 	const effects: BehaviorServices = {
@@ -89,6 +93,7 @@ beforeEach(async () => {
 			image: Buffer.from("image"),
 		}),
 		deliver: async (_id, message) => {
+			if (deliveryFails) throw new Error("Connection lost during delivery");
 			expect(message.image?.length).toBeGreaterThan(0);
 			sent.push(message.text);
 		},
@@ -113,11 +118,27 @@ beforeEach(async () => {
 				persona: "Vega",
 			};
 		},
-		behaviors: async (task, observation) =>
-			runTaskBehaviors(task, observation, { ...effects, store }),
+		behaviors: async (task, observation) => {
+			await runTaskBehaviors(task, observation, { ...effects, store });
+			statusAfterEffects = (await store.read()).tasks[0]?.status;
+		},
 	};
 });
 afterEach(() => rm(root, { recursive: true, force: true }));
+
+test("a failed send settles the persisted watch before its runner resumes", async () => {
+	now = localTime("2026-11-14", "20:00");
+	outcome = "matched";
+	deliveryFails = true;
+	await runScheduledTasks(runner);
+	expect(statusAfterEffects).toBe("completed");
+	expect((await store.read()).tasks[0]?.behaviorEvents?.[0]?.status).toBe(
+		"unknown",
+	);
+	now += WATCH_RECHECK_MS;
+	await runScheduledTasks(runner);
+	expect(observations).toBe(1);
+});
 
 test("persists the estimated check, waits through extra innings and sends the wager once after restart", async () => {
 	await store.apply(request, plan);
