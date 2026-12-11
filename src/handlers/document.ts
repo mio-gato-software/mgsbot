@@ -10,14 +10,17 @@ import {
 	processConversation,
 } from "../conversation.ts";
 import { imageDocumentMimeType } from "../image-context.ts";
-import { log } from "../logger.ts";
+import { log, summarizeError } from "../logger.ts";
 import {
 	cleanupFile,
 	downloadPdfByFileId,
 	downloadTextByFileId,
 	MAX_TEXT_ATTACHMENT_BYTES,
 } from "../media-handlers.ts";
-import { isTimeoutError } from "../operation-deadline.ts";
+import {
+	isTimeoutError,
+	throwIfOperationCancelled,
+} from "../operation-deadline.ts";
 import { isSimpleAssistantMode } from "../prompt/modes.ts";
 import type { MentionType } from "../types.ts";
 import { isDev } from "../utils.ts";
@@ -176,8 +179,12 @@ export async function handleDocument(
 			isSleepingHour: isSleepingHour(),
 		});
 	} catch (error) {
+		throwIfOperationCancelled(error);
 		if (isTimeoutError(error)) throw error;
-		log.error(`[${kind === "pdf" ? "PDF" : "text"} handler] Error:`, error);
+		log.error(
+			`[${kind === "pdf" ? "PDF" : "text"} handler] Error:`,
+			summarizeError(error),
+		);
 		const language = loadConfig().language ?? "es";
 		const errorMessage =
 			kind === "pdf"
@@ -188,7 +195,7 @@ export async function handleDocument(
 					? "I couldn't read that text file. Please send a valid UTF-8 or UTF-16 .txt file no larger than 1 MB."
 					: "No pude leer ese archivo de texto. Envía un .txt UTF-8 o UTF-16 válido de no más de 1 MB.";
 		await ctx.reply(errorMessage).catch(() => {});
-		if (isDev()) log.debug("[document handler] Detailed error:", error);
+		if (isDev()) log.debug("[document handler] Attachment processing failed");
 	} finally {
 		receiving.stop();
 		if (filePath) await cleanupFile(filePath);

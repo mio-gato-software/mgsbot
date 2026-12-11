@@ -5,6 +5,7 @@ import { recordMemoryUsage, type TokenUsage } from "../memory/usage-metrics.ts";
 import {
 	BACKGROUND_TIMEOUT_MS,
 	CHAT_TIMEOUT_MS,
+	throwIfOperationCancelled,
 	withDeadline,
 } from "../operation-deadline.ts";
 import { FalChatProvider } from "../providers/fal.ts";
@@ -210,6 +211,7 @@ async function generateBackgroundWithinDeadline(
 			);
 			return { text: result.text, model: `${provider}:${model}` };
 		} catch (error) {
+			throwIfOperationCancelled(error);
 			if (!allowChatFallback) throw error;
 			log.warn(
 				"[background-model] Background model failed, falling back to chat provider:",

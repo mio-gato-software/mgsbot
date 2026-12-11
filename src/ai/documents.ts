@@ -4,7 +4,8 @@ import {
 	type GoogleGenAI,
 } from "@google/genai";
 import { toFile } from "openai";
-import { log } from "../logger.ts";
+import { log, summarizeError } from "../logger.ts";
+import { abortableDelay, withCleanupDeadline } from "../operation-deadline.ts";
 import { withRetry } from "../utils.ts";
 import { createGoogleClient } from "./google-client.ts";
 import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
@@ -55,7 +56,7 @@ async function analyzePdfWithGemini(
 			attempt < MAX_POLL_ATTEMPTS && file.state === "PROCESSING";
 			attempt++
 		) {
-			await Bun.sleep(POLL_INTERVAL_MS);
+			await abortableDelay(POLL_INTERVAL_MS);
 			file = await client.files.get({ name: file.name ?? "" });
 		}
 
@@ -77,9 +78,15 @@ async function analyzePdfWithGemini(
 		return text;
 	} finally {
 		if (uploaded.name) {
-			await client.files.delete({ name: uploaded.name }).catch((error) => {
-				log.warn("[analyzePdf] Failed to delete uploaded Gemini file:", error);
-			});
+			const name = uploaded.name;
+			await withCleanupDeadline(() => client.files.delete({ name })).catch(
+				(error) => {
+					log.warn(
+						"[analyzePdf] Failed to delete uploaded Gemini file:",
+						summarizeError(error),
+					);
+				},
+			);
 		}
 	}
 }
@@ -116,9 +123,14 @@ async function analyzePdfWithOpenAI(
 		if (!text) throw new Error("OpenAI returned an empty PDF analysis");
 		return text;
 	} finally {
-		await client.files.delete(uploaded.id).catch((error) => {
-			log.warn("[analyzePdf] Failed to delete uploaded OpenAI file:", error);
-		});
+		await withCleanupDeadline(() => client.files.delete(uploaded.id)).catch(
+			(error) => {
+				log.warn(
+					"[analyzePdf] Failed to delete uploaded OpenAI file:",
+					summarizeError(error),
+				);
+			},
+		);
 	}
 }
 

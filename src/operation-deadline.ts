@@ -37,6 +37,23 @@ export function currentOperationSignal(): AbortSignal | undefined {
 	return operations.getStore();
 }
 
+export function throwIfOperationCancelled(error: unknown): void {
+	currentOperationSignal()?.throwIfAborted();
+	if (
+		error instanceof Error &&
+		(error.name === "AbortError" || error instanceof OperationTimeoutError)
+	)
+		throw error;
+}
+
+/** Deleting a known remote upload must still run when its originating turn is cancelled. */
+export function withCleanupDeadline<T>(work: () => Promise<T>): Promise<T> {
+	const signal = AbortSignal.timeout(10_000);
+	return operations.run(signal, () =>
+		abortable(Promise.resolve().then(work), signal),
+	);
+}
+
 export function combineOperationSignal(
 	signal?: AbortSignal | null,
 ): AbortSignal {

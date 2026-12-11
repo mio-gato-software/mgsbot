@@ -3,7 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GoogleGenAI } from "@google/genai";
-import { withDeadline } from "../src/operation-deadline.ts";
+import {
+	currentOperationSignal,
+	withDeadline,
+} from "../src/operation-deadline.ts";
 import * as modes from "../src/prompt/modes.ts";
 import {
 	defaultResponseDependencies,
@@ -203,6 +206,29 @@ test("Gemini STT uploads, transcribes original-language audio and deletes the re
 		config: { mimeType: "audio/ogg" },
 	});
 	expect(JSON.stringify(generate.mock.calls)).toContain("Do NOT translate");
+	expect(remove.mock.calls[0]?.[0]).toEqual({ name: "files/audio" });
+});
+
+test("Gemini STT deletes a known upload under its own signal after a turn expires", async () => {
+	const provider = gemini();
+	const cleaned = Promise.withResolvers<void>();
+	let original: AbortSignal | undefined;
+	generate.mockImplementation(() => new Promise(() => {}));
+	remove.mockImplementation(async () => {
+		expect(original?.aborted).toBe(true);
+		const cleanupSignal = currentOperationSignal();
+		expect(cleanupSignal).not.toBe(original);
+		expect(cleanupSignal?.aborted).toBe(false);
+		cleaned.resolve();
+		return {};
+	});
+	await expect(
+		withDeadline("audio test", 25, () => {
+			original = currentOperationSignal();
+			return provider.transcribe(audio, "audio/ogg");
+		}),
+	).rejects.toThrow("timed out");
+	await withDeadline("cleanup test", 1000, () => cleaned.promise);
 	expect(remove.mock.calls[0]?.[0]).toEqual({ name: "files/audio" });
 });
 test("Gemini STT polls processing files and uses tutor instructions", async () => {

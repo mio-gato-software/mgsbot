@@ -1,7 +1,11 @@
 import { createUserContent, type GoogleGenAI } from "@google/genai";
 import { z } from "zod";
 import { log, summarizeError } from "../logger.ts";
-import { currentOperationSignal, withDeadline } from "../operation-deadline.ts";
+import {
+	currentOperationSignal,
+	throwIfOperationCancelled,
+	withDeadline,
+} from "../operation-deadline.ts";
 import { FalChatProvider } from "../providers/fal.ts";
 import { createChatProvider } from "../providers/index.ts";
 import type { ConversationMessage } from "../types.ts";
@@ -315,6 +319,7 @@ export async function classifyEditIntent(
 		if (text === "no") return false;
 		return null;
 	} catch (error) {
+		throwIfOperationCancelled(error);
 		log.error("[classifyEditIntent] Error:", error);
 		return null;
 	}
@@ -443,6 +448,7 @@ export async function classifyGroupSocialIntent(
 		);
 		return decision;
 	} catch (error) {
+		throwIfOperationCancelled(error);
 		log.error("[classifyGroupSocialIntent] Error:", error);
 		return null;
 	}
@@ -477,7 +483,8 @@ export async function classifyRepeatedSelfie(
 			.trim()
 			.toLowerCase();
 		return answer === "yes" ? true : answer === "no" ? false : null;
-	} catch {
+	} catch (error) {
+		throwIfOperationCancelled(error);
 		return null;
 	}
 }

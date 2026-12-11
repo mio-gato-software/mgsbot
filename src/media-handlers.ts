@@ -8,6 +8,7 @@ import {
 	currentOperationSignal,
 	isTimeoutError,
 	requestSignal,
+	throwIfOperationCancelled,
 	withDeadline,
 } from "./operation-deadline.ts";
 import { transcribeAudio } from "./stt/index.ts";
@@ -81,21 +82,24 @@ function mediaDownloadErrorDetails(error: unknown): string {
 async function downloadTelegramMedia(
 	getFile: () => ReturnType<Context["getFile"]>,
 	botToken: string,
-	kind: "audio" | "image",
+	kind: "audio" | "image" | "PDF" | "text",
 ): Promise<{ remotePath: string; buffer: Buffer }> {
+	const maxBytes =
+		kind === "text" ? MAX_TEXT_ATTACHMENT_BYTES : MAX_TELEGRAM_MEDIA_BYTES;
+	const timeout = kind === "PDF" ? 60_000 : 30_000;
 	// Retry only metadata and bytes, never analysis, generation or delivery.
 	return withRetry(
 		() =>
-			withDeadline(`Telegram ${kind} download`, 30_000, async () => {
+			withDeadline(`Telegram ${kind} download`, timeout, async () => {
 				const file = await getFile();
 				if (!file.file_path)
 					throw new Error(`Telegram did not return an ${kind} file path`);
-				if ((file.file_size ?? 0) > MAX_TELEGRAM_MEDIA_BYTES)
+				if ((file.file_size ?? 0) > maxBytes)
 					throw new DownloadSizeError(`Telegram ${kind}`);
 				try {
 					const response = await fetch(
 						`https://api.telegram.org/file/bot${botToken}/${file.file_path}`,
-						{ signal: requestSignal(), redirect: "error" },
+						{ signal: requestSignal(timeout), redirect: "error" },
 					);
 					if (!response.ok) {
 						await response.body?.cancel();
@@ -112,7 +116,7 @@ async function downloadTelegramMedia(
 					}
 					const buffer = await readBoundedDownload(
 						response,
-						MAX_TELEGRAM_MEDIA_BYTES,
+						maxBytes,
 						`Telegram ${kind}`,
 					);
 					return { remotePath: file.file_path, buffer };
@@ -149,10 +153,14 @@ async function downloadTelegramMedia(
 		},
 	).catch(async (error) => {
 		// Keep the failed operation visible to the operator even during passive listening.
-		log.error(`[telegram-${kind}] Download failed permanently:`, error);
+		throwIfOperationCancelled(error);
+		log.error(
+			`[telegram-${kind}] Download failed permanently:`,
+			mediaDownloadErrorDetails(error),
+		);
 		await alertOwner(
 			`telegram-${kind}-download`,
-			`No se pudo descargar ${kind === "audio" ? "un audio" : "una imagen"} de Telegram. ${mediaDownloadErrorDetails(error)}. El error completo quedó registrado en el servicio.`,
+			`No se pudo descargar un archivo de Telegram (${kind}). ${mediaDownloadErrorDetails(error)}.`,
 		);
 		throw error;
 	});
@@ -229,34 +237,16 @@ export async function downloadPdfByFileId(
 	fileId: string,
 	messageId: number,
 ): Promise<string> {
-	const file = await api.getFile(
-		fileId,
-		currentOperationSignal() as Parameters<Context["api"]["getFile"]>[1],
+	const { buffer } = await downloadTelegramMedia(
+		() =>
+			api.getFile(
+				fileId,
+				currentOperationSignal() as Parameters<Context["api"]["getFile"]>[1],
+			),
+		botToken,
+		"PDF",
 	);
-	if (!file.file_path)
-		throw new Error("Telegram did not return a PDF file path");
-	if ((file.file_size ?? 0) > MAX_TELEGRAM_MEDIA_BYTES)
-		throw new DownloadSizeError("PDF attachment");
-	const url = `https://api.telegram.org/file/bot${botToken}/${file.file_path}`;
-	log.debug("[downloadPdf] Downloading file:", file.file_path);
-
-	const response = await fetch(url, {
-		signal: requestSignal(60_000),
-		redirect: "error",
-	});
-	if (!response.ok) {
-		await response.body?.cancel().catch(() => {});
-		throw new Error(
-			`Download failed: ${response.status} ${response.statusText}`,
-		);
-	}
-
 	const filePath = `./audios/pdf_${messageId}_${randomUUID()}.pdf`;
-	const buffer = await readBoundedDownload(
-		response,
-		MAX_TELEGRAM_MEDIA_BYTES,
-		"PDF attachment",
-	);
 	try {
 		await Bun.write(filePath, buffer);
 	} catch (error) {
@@ -321,32 +311,14 @@ export async function downloadTextByFileId(
 	botToken: string,
 	fileId: string,
 ): Promise<string> {
-	const file = await api.getFile(
-		fileId,
-		currentOperationSignal() as Parameters<Context["api"]["getFile"]>[1],
-	);
-	if (!file.file_path)
-		throw new Error("Telegram did not return a text file path");
-	if ((file.file_size ?? 0) > MAX_TEXT_ATTACHMENT_BYTES)
-		throw new DownloadSizeError("Text attachment");
-	const url = `https://api.telegram.org/file/bot${botToken}/${file.file_path}`;
-	log.debug("[downloadText] Downloading file:", file.file_path);
-
-	const response = await fetch(url, {
-		signal: requestSignal(30_000),
-		redirect: "error",
-	});
-	if (!response.ok) {
-		await response.body?.cancel().catch(() => {});
-		throw new Error(
-			`Download failed: ${response.status} ${response.statusText}`,
-		);
-	}
-
-	const buffer = await readBoundedDownload(
-		response,
-		MAX_TEXT_ATTACHMENT_BYTES,
-		"Text attachment",
+	const { buffer } = await downloadTelegramMedia(
+		() =>
+			api.getFile(
+				fileId,
+				currentOperationSignal() as Parameters<Context["api"]["getFile"]>[1],
+			),
+		botToken,
+		"text",
 	);
 	log.debug("[downloadText] Read text attachment:", `(${buffer.length} bytes)`);
 	return readTextAttachmentBytes(buffer);

@@ -5,8 +5,8 @@ import {
 } from "@google/genai";
 import { createGoogleClient } from "../ai/google-client.ts";
 import { resolveGeminiSttModel } from "../ai/platform.ts";
-import { log } from "../logger.ts";
-import { abortableDelay } from "../operation-deadline.ts";
+import { log, summarizeError } from "../logger.ts";
+import { abortableDelay, withCleanupDeadline } from "../operation-deadline.ts";
 import { isTutorActive } from "../prompt/modes.ts";
 import { withRetry } from "../utils.ts";
 import type { SttProvider } from "./types.ts";
@@ -76,9 +76,15 @@ export class GeminiSttProvider implements SttProvider {
 			return text;
 		} finally {
 			if (uploaded.name) {
-				await ai.files.delete({ name: uploaded.name }).catch((error) => {
-					log.warn("[STT:gemini] Remote file cleanup failed:", error);
-				});
+				const name = uploaded.name;
+				await withCleanupDeadline(() => ai.files.delete({ name })).catch(
+					(error) => {
+						log.warn(
+							"[STT:gemini] Remote file cleanup failed:",
+							summarizeError(error),
+						);
+					},
+				);
 			}
 		}
 	}

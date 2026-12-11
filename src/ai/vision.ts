@@ -1,4 +1,4 @@
-import * as fs from "node:fs";
+import { readFile } from "node:fs/promises";
 import {
 	createUserContent,
 	type GenerateContentResponse,
@@ -9,6 +9,7 @@ import { log } from "../logger.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
+	throwIfOperationCancelled,
 } from "../operation-deadline.ts";
 import { createChatProvider } from "../providers/index.ts";
 import { supportsVision } from "../providers/types.ts";
@@ -99,7 +100,10 @@ export async function describeImage(
 	caption?: string,
 ): Promise<string> {
 	try {
-		const base64Data = fs.readFileSync(filePath, { encoding: "base64" });
+		const base64Data = await readFile(filePath, {
+			encoding: "base64",
+			signal: currentOperationSignal(),
+		});
 
 		const provider = createChatProvider();
 		if (supportsVision(provider)) {
@@ -109,6 +113,7 @@ export async function describeImage(
 			try {
 				return await provider.describeImage(base64Data, mimeType, caption);
 			} catch (error) {
+				throwIfOperationCancelled(error);
 				log.error(
 					`[describeImage] Provider ${provider.name} failed, falling back to configured vision provider:`,
 					error,
@@ -130,6 +135,7 @@ export async function describeImage(
 		log.error("[describeImage] No vision provider available");
 		return "[image description failed]";
 	} catch (error) {
+		throwIfOperationCancelled(error);
 		log.error("[describeImage] Error:", error);
 		return "[image description failed]";
 	}
