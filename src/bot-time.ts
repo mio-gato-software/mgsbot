@@ -119,16 +119,19 @@ export function getWeekStart(date?: Date | number): string {
  * (before 8 AM) moves to 9:00 AM the same day.
  */
 export function clampToReasonableHours(timestamp: number): number {
-	const hour = getBotHour(timestamp);
-	const minute = getBotMinute(timestamp);
-
-	if (hour >= 8 && (hour < 21 || (hour === 21 && minute <= 30))) {
+	if (isReasonableHour(timestamp)) {
 		return timestamp;
 	}
 
 	let target = botNow(timestamp).hour(9).minute(0).second(0).millisecond(0);
-	if (hour >= 21) {
+	if (getBotHour(timestamp) >= 21) {
 		target = target.add(1, "day");
 	}
 	return target.valueOf();
+}
+
+export function isReasonableHour(timestamp = Date.now()): boolean {
+	const local = botNow(timestamp);
+	const hour = local.hour();
+	return hour >= 8 && (hour < 21 || (hour === 21 && local.minute() <= 30));
 }

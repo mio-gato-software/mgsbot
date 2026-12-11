@@ -2,7 +2,12 @@ import { readdir } from "node:fs/promises";
 import type { Api } from "grammy";
 import { generateResponse } from "./ai/core.ts";
 import { trackBackground } from "./background-tasks.ts";
-import { botNow, clampToReasonableHours, getWeekStart } from "./bot-time.ts";
+import {
+	botNow,
+	clampToReasonableHours,
+	getWeekStart,
+	isReasonableHour,
+} from "./bot-time.ts";
 import { pulseTypingBeforeSend } from "./chat-actions.ts";
 import {
 	ACTIVE_CONVERSATION_MS,
@@ -24,7 +29,10 @@ import { buildPromptContext } from "./prompt/context.ts";
 import { buildMessages } from "./prompt/history.ts";
 import { retrieveMemoryContext } from "./prompt/retrieval.ts";
 import { memoryPath } from "./runtime-paths.ts";
-import { withMarkdownFallback } from "./telegram-delivery.ts";
+import {
+	isTelegramRejection,
+	withMarkdownFallback,
+} from "./telegram-delivery.ts";
 import type {
 	CheckInSlot,
 	CheckInState,
@@ -72,18 +80,19 @@ export { clampToReasonableHours, getWeekStart } from "./bot-time.ts";
  * Generate random time slots for the week with weighted hour distribution.
  * Weighted toward morning (10-12) and evening (17-20) windows.
  */
-export function generateWeeklySlots(checkInsPerWeek: number): CheckInSlot[] {
-	const now = Date.now();
-	const monday = botNow()
-		.startOf("day")
-		.subtract(botNow().day() === 0 ? 6 : botNow().day() - 1, "day");
+export function generateWeeklySlots(
+	checkInsPerWeek: number,
+	now = Date.now(),
+): CheckInSlot[] {
+	const today = botNow(now);
+	const monday = today.startOf("day").subtract((today.day() + 6) % 7, "day");
 
 	// Available days: 0=Mon through 6=Sun
 	const availableDays: number[] = [];
 	for (let d = 0; d < 7; d++) {
 		const dayTs = monday.add(d, "day").valueOf();
 		// Only include future days (or today if early enough)
-		if (dayTs + 21 * 60 * 60 * 1000 > now) {
+		if (dayTs + (21 * 60 + 30) * 60_000 > now) {
 			availableDays.push(d);
 		}
 	}
@@ -105,24 +114,23 @@ export function generateWeeklySlots(checkInsPerWeek: number): CheckInSlot[] {
 
 	const slots: CheckInSlot[] = [];
 	for (const dayOffset of selectedDays) {
-		const hour =
-			weightedHours[Math.floor(Math.random() * weightedHours.length)] ?? 10;
-		const minute = Math.floor(Math.random() * 60);
-		const slotTime = monday
-			.add(dayOffset, "day")
-			.hour(hour)
-			.minute(minute)
-			.second(0)
-			.millisecond(0);
-
-		const clamped = clampToReasonableHours(slotTime.valueOf());
-
-		// Only add if in the future
-		if (clamped > now) {
-			slots.push({ scheduledFor: clamped, status: "pending" });
-		}
+		const day = monday.add(dayOffset, "day");
+		const candidates = [...weightedHours, 21].flatMap((hour) => {
+			const start = day.hour(hour).minute(0).second(0).millisecond(0).valueOf();
+			const first = Math.max(0, Math.floor((now - start) / 60_000) + 1);
+			const last = hour === 21 ? 30 : 59;
+			return first <= last ? [{ start, first, last }] : [];
+		});
+		const picked = candidates[Math.floor(Math.random() * candidates.length)];
+		if (!picked) continue;
+		const minute =
+			picked.first +
+			Math.floor(Math.random() * (picked.last - picked.first + 1));
+		slots.push({
+			scheduledFor: picked.start + minute * 60_000,
+			status: "pending",
+		});
 	}
-
 	return slots;
 }
 
@@ -300,14 +308,19 @@ export async function checkAndSendCheckIns(
 	api: Api,
 	isBotOff: () => boolean,
 	isSleepingHour: () => boolean,
-	dependencies = {
+	dependencies: {
+		generate: typeof generateCheckInMessage;
+		pulse: typeof pulseTypingBeforeSend;
+		now?: () => number;
+	} = {
 		generate: generateCheckInMessage,
 		pulse: pulseTypingBeforeSend,
 	},
 ): Promise<void> {
 	if (process.env.ENABLE_CHECK_INS !== "true") return;
 	if (isBotOff()) return;
-	if (isSleepingHour()) return;
+	const clock = dependencies.now ?? Date.now;
+	if (isSleepingHour() || !isReasonableHour(clock())) return;
 
 	const chatIds = await getEligibleChatIds();
 	if (chatIds.length === 0) return;
@@ -321,7 +334,7 @@ export async function checkAndSendCheckIns(
 	// future writer) can't clobber slot status changes with a stale array.
 	await withCheckInsLock(async () => {
 		const states = await loadCheckIns();
-		const currentWeekStart = getWeekStart();
+		const currentWeekStart = getWeekStart(clock());
 		let changed = false;
 
 		for (const chatId of chatIds) {
@@ -332,7 +345,7 @@ export async function checkAndSendCheckIns(
 				state = {
 					chatId,
 					weekStart: currentWeekStart,
-					slots: generateWeeklySlots(checkInsPerWeek),
+					slots: generateWeeklySlots(checkInsPerWeek, clock()),
 					lastSentTimestamp: 0,
 					recentStrategies: [],
 				};
@@ -346,7 +359,7 @@ export async function checkAndSendCheckIns(
 			// New week? Regenerate slots
 			if (state.weekStart !== currentWeekStart) {
 				state.weekStart = currentWeekStart;
-				state.slots = generateWeeklySlots(checkInsPerWeek);
+				state.slots = generateWeeklySlots(checkInsPerWeek, clock());
 				changed = true;
 				log.debug(
 					`[check-ins] New week for chat ${chatId}, generated ${state.slots.length} slots`,
@@ -354,14 +367,14 @@ export async function checkAndSendCheckIns(
 			}
 
 			// Find the next pending slot that's due
-			const now = Date.now();
+			const now = clock();
 			const pendingSlot = state.slots.find(
 				(s) => s.status === "pending" && s.scheduledFor <= now,
 			);
 			if (!pendingSlot) continue;
 
 			// Guard: follow-up already sent today
-			if (await wasFollowUpSentToday()) {
+			if (await wasFollowUpSentToday(now)) {
 				log.debug("[check-ins] Follow-up sent today, skipping check-in");
 				continue;
 			}
@@ -379,12 +392,15 @@ export async function checkAndSendCheckIns(
 			// Silence detection: has the user written since our last proactive send?
 			const unansweredStreak =
 				state.lastSentTimestamp > 0 &&
+				(buffer.lastUserMessageAt ?? 0) <= state.lastSentTimestamp &&
 				!hasUserMessageSince(buffer.messages, state.lastSentTimestamp)
 					? (state.unansweredStreak ?? 0) + 1
 					: 0;
 
 			// Backoff: while the user stays silent, cap at one check-in per week.
-			const sentThisWeek = state.slots.some((s) => s.status === "sent");
+			const sentThisWeek = state.slots.some(
+				(s) => s.status === "sent" || s.status === "sending",
+			);
 			if (unansweredStreak >= UNANSWERED_BACKOFF_THRESHOLD && sentThisWeek) {
 				pendingSlot.status = "skipped";
 				changed = true;
@@ -406,6 +422,8 @@ export async function checkAndSendCheckIns(
 				unansweredStreak >= 1 ? ["memory_callback"] : [],
 			);
 
+			const previousSentAt = state.lastSentTimestamp;
+			const previousStreak = state.unansweredStreak;
 			try {
 				const message = await dependencies.generate(chatId, strategy, {
 					avoidTopics,
@@ -422,6 +440,20 @@ export async function checkAndSendCheckIns(
 				// Send the message (brief typing pulse first — a person types for a
 				// moment before hitting send)
 				await dependencies.pulse(api, chatId);
+				if (
+					isBotOff() ||
+					isSleepingHour() ||
+					!isReasonableHour(clock()) ||
+					Number(process.env.OWNER_USER_ID) !== chatId ||
+					clock() - (await loadSensory(chatId)).lastActivity <
+						ACTIVE_CONVERSATION_MS
+				)
+					continue;
+				// Persist the reservation before Telegram can accept the message.
+				pendingSlot.status = "sending";
+				state.lastSentTimestamp = clock();
+				state.unansweredStreak = unansweredStreak;
+				await saveCheckIns(states);
 				await withMarkdownFallback((parseMode) =>
 					api.sendMessage(
 						chatId,
@@ -431,7 +463,7 @@ export async function checkAndSendCheckIns(
 				);
 
 				pendingSlot.status = "sent";
-				state.lastSentTimestamp = now;
+				state.lastSentTimestamp = clock();
 				state.unansweredStreak = unansweredStreak;
 				state.recentStrategies.push(strategy);
 				if (state.recentStrategies.length > 5) {
@@ -439,9 +471,9 @@ export async function checkAndSendCheckIns(
 				}
 				state.recentMessages = [
 					...(state.recentMessages ?? []),
-					{ text: message.slice(0, 200), sentAt: now },
+					{ text: message.slice(0, 200), sentAt: state.lastSentTimestamp },
 				].slice(-RECENT_MESSAGES_KEPT);
-				changed = true;
+				await saveCheckIns(states);
 
 				log.debug(
 					`[check-ins] Sent check-in (strategy=${strategy}) to chat ${chatId}`,
@@ -464,8 +496,15 @@ export async function checkAndSendCheckIns(
 				});
 			} catch (error) {
 				log.error("[check-ins] Error sending check-in:", error);
-				pendingSlot.status = "skipped";
-				changed = true;
+				if (
+					pendingSlot.status === "pending" ||
+					(pendingSlot.status === "sending" && isTelegramRejection(error))
+				) {
+					pendingSlot.status = "skipped";
+					state.lastSentTimestamp = previousSentAt;
+					state.unansweredStreak = previousStreak;
+					changed = true;
+				}
 			}
 		}
 

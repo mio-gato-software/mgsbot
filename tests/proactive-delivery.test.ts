@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFile, unlink } from "node:fs/promises";
 import type { Api } from "grammy";
-import { getWeekStart } from "../src/bot-time.ts";
+import { botNow, getWeekStart } from "../src/bot-time.ts";
 import { checkAndSendCheckIns } from "../src/check-ins.ts";
 import {
 	checkAndCancelResolvedFollowUps,
@@ -15,7 +15,7 @@ import type { FollowUp } from "../src/types.ts";
 import { atomicWriteFile } from "../src/utils.ts";
 
 const chatId = 889901;
-const now = Date.now();
+const now = botNow().hour(12).minute(0).second(0).millisecond(0).valueOf();
 const sourceAt = now - 86_400_000;
 const envKeys = [
 	"ENABLE_FOLLOW_UPS",
@@ -30,6 +30,7 @@ const resolveTopic: NonNullable<
 >["match"] = async (_mode, _text, candidates) =>
 	new Set(candidates.map(({ id }) => id));
 const services = {
+	now: () => now,
 	match: resolveTopic,
 	generate: async () => "How was your appointment?",
 	pulse: async () => {},
@@ -130,6 +131,46 @@ test("the original plan and bot replies do not cancel a due follow-up", async ()
 	expect((await loadSensory(chatId)).messages.at(-1)?.content).toBe(
 		"How was your appointment?",
 	);
+});
+
+test("a user can resolve a follow-up while its draft is being generated", async () => {
+	await saveFollowUps([followUp()]);
+	const { api, calls } = apiWithFailure();
+	await checkAndSendFollowUps(
+		api,
+		() => false,
+		() => false,
+		{
+			...services,
+			generate: async () => {
+				await checkAndCancelResolvedFollowUps(
+					chatId,
+					"The appointment went well.",
+					now,
+					resolveTopic,
+				);
+				return "How did it go?";
+			},
+		},
+	);
+	expect(calls).toHaveLength(0);
+	expect((await loadFollowUps())[0]?.status).toBe("cancelled");
+});
+
+test("proactive delivery waits until the bot's daytime window", async () => {
+	await saveFollowUps([followUp()]);
+	const { api, calls } = apiWithFailure();
+	await checkAndSendFollowUps(
+		api,
+		() => false,
+		() => false,
+		{
+			...services,
+			now: () => botNow(now).hour(7).valueOf(),
+		},
+	);
+	expect(calls).toHaveLength(0);
+	expect((await loadFollowUps())[0]?.attempts).toBe(0);
 });
 test("a later user update cancels the follow-up without sending", async () => {
 	await saveFollowUps([followUp()]);
@@ -252,7 +293,11 @@ for (const kind of ["follow-up", "check-in"] as const) {
 					await readFile(memoryPath("check-ins.json"), "utf8"),
 				);
 				expect(saved.data[0].slots[0].status).toBe(
-					expectedCalls === 2 ? "sent" : "skipped",
+					expectedCalls === 2
+						? "sent"
+						: label === "lost acknowledgement"
+							? "sending"
+							: "skipped",
 				);
 				if (label === "lost acknowledgement")
 					await checkAndSendCheckIns(
@@ -307,6 +352,7 @@ test("revoking the recipient while a follow-up is being generated prevents typin
 		() => false,
 		() => false,
 		{
+			...services,
 			generate: async () => {
 				delete process.env.OWNER_USER_ID;
 				return services.generate();

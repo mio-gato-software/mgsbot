@@ -37,6 +37,7 @@ export const sensorySchema = z
 		messages: z.array(messageSchema),
 		lastPromotedTail: z.array(messageSchema).optional(),
 		lastActivity: timestamp,
+		lastUserMessageAt: timestamp.optional(),
 		messageCountSincePromotion: z.number().int().nonnegative(),
 		allowPhotoRequest: z.boolean().optional(),
 		lastSelfie: z
@@ -160,6 +161,7 @@ export const followUpsSchema = z.array(
 			sourceMessageAt: timestamp.optional(),
 			deliveryUnconfirmedAt: timestamp.optional(),
 			scheduledFor: timestamp,
+			nextAttemptAt: timestamp.optional(),
 			sentAt: timestamp.optional(),
 			status: z.enum(["pending", "sent", "cancelled", "expired"]),
 			attempts: z.number().int().nonnegative(),
@@ -175,7 +177,7 @@ export const checkInsSchema = z.array(
 				z
 					.object({
 						scheduledFor: timestamp,
-						status: z.enum(["pending", "sent", "skipped"]),
+						status: z.enum(["pending", "sending", "sent", "skipped"]),
 					})
 					.passthrough(),
 			),

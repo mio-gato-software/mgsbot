@@ -51,6 +51,7 @@ export interface SensoryBuffer {
 	/** Last 2–3 messages from the previous overflow, kept as read-only context for group splits. */
 	lastPromotedTail?: ConversationMessage[];
 	lastActivity: number;
+	lastUserMessageAt?: number;
 	messageCountSincePromotion: number;
 	allowPhotoRequest?: boolean;
 	// Image scheduling (migrated from old ShortTermMemory)
@@ -137,6 +138,7 @@ export interface FollowUp {
 	sourceMessageAt?: number; // Source user turn; only later user turns can resolve it
 	deliveryUnconfirmedAt?: number; // Terminal ambiguous send, retained for operator inspection
 	scheduledFor: number; // When to ask
+	nextAttemptAt?: number;
 	sentAt?: number; // Actual send moment (absent on legacy entries)
 	status: "pending" | "sent" | "cancelled" | "expired";
 	attempts: number;
@@ -181,7 +183,7 @@ export interface PersonalityState {
 
 export interface CheckInSlot {
 	scheduledFor: number; // Unix timestamp
-	status: "pending" | "sent" | "skipped";
+	status: "pending" | "sending" | "sent" | "skipped";
 }
 
 export interface CheckInState {

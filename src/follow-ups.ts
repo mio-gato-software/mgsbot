@@ -2,7 +2,12 @@ import type { Api } from "grammy";
 import { generateResponse } from "./ai/core.ts";
 import { extractFollowUps, matchFollowUpTopics } from "./ai/evaluation.ts";
 import { trackBackground } from "./background-tasks.ts";
-import { BOT_TZ, botNow, clampToReasonableHours } from "./bot-time.ts";
+import {
+	BOT_TZ,
+	botNow,
+	clampToReasonableHours,
+	isReasonableHour,
+} from "./bot-time.ts";
 import { pulseTypingBeforeSend } from "./chat-actions.ts";
 import { log } from "./logger.ts";
 import {
@@ -129,8 +134,7 @@ export { clampToReasonableHours } from "./bot-time.ts";
 // --- Expiration ---
 
 // Mutates the given array; caller persists (inside the follow-ups lock).
-function expireStaleFollowUps(all: FollowUp[]): boolean {
-	const now = Date.now();
+function expireStaleFollowUps(all: FollowUp[], now = Date.now()): boolean {
 	let changed = false;
 
 	for (const fu of all) {
@@ -148,28 +152,29 @@ function expireStaleFollowUps(all: FollowUp[]): boolean {
 
 // Legacy entries predate sentAt; scheduledFor is the closest proxy for them.
 function sentAtOf(fu: FollowUp): number {
-	return fu.sentAt ?? fu.scheduledFor;
+	return fu.status === "sent"
+		? (fu.sentAt ?? fu.scheduledFor)
+		: (fu.deliveryUnconfirmedAt ?? 0);
 }
 
-export function getSendsToday(all: FollowUp[]): number {
-	const todayMs = botNow().startOf("day").valueOf();
+export function getSendsToday(all: FollowUp[], now = Date.now()): number {
+	const todayMs = botNow(now).startOf("day").valueOf();
 
-	return all.filter((fu) => fu.status === "sent" && sentAtOf(fu) > todayMs)
-		.length;
+	return all.filter((fu) => sentAtOf(fu) > todayMs).length;
 }
 
 export function getLastSendTime(all: FollowUp[]): number {
 	let lastSent = 0;
 	for (const fu of all) {
-		if (fu.status === "sent" && sentAtOf(fu) > lastSent) {
+		if (sentAtOf(fu) > lastSent) {
 			lastSent = sentAtOf(fu);
 		}
 	}
 	return lastSent;
 }
 
-export async function wasFollowUpSentToday(): Promise<boolean> {
-	return getSendsToday(await loadFollowUps()) > 0;
+export async function wasFollowUpSentToday(now = Date.now()): Promise<boolean> {
+	return getSendsToday(await loadFollowUps(), now) > 0;
 }
 
 // --- Cancellation ---
@@ -222,6 +227,8 @@ function isCurrentOwnerChat(chatId: number): boolean {
 	);
 }
 
+let followUpTickRunning = false;
+
 export async function checkAndSendFollowUps(
 	api: Api,
 	isBotOff: () => boolean,
@@ -230,58 +237,58 @@ export async function checkAndSendFollowUps(
 		generate: typeof generateFollowUpMessage;
 		pulse: typeof pulseTypingBeforeSend;
 		match?: typeof matchFollowUpTopics;
+		now?: () => number;
 	} = {
 		generate: generateFollowUpMessage,
 		pulse: pulseTypingBeforeSend,
 	},
 ): Promise<void> {
-	if (process.env.ENABLE_FOLLOW_UPS !== "true") return;
-	if (isBotOff()) return;
-	if (isSleepingHour()) return;
+	const clock = dependencies.now ?? Date.now;
+	const allowed = () =>
+		process.env.ENABLE_FOLLOW_UPS === "true" &&
+		!isBotOff() &&
+		!isSleepingHour() &&
+		isReasonableHour(clock());
+	if (followUpTickRunning || !allowed()) return;
+	followUpTickRunning = true;
+	try {
+		const followUp = await withFollowUpsLock(async () => {
+			const all = await loadFollowUps();
+			const now = clock();
+			if (expireStaleFollowUps(all, now)) await saveFollowUps(all);
+			if (
+				getSendsToday(all, now) >= MAX_SENDS_PER_DAY ||
+				now - getLastSendTime(all) < COOLDOWN_BETWEEN_SENDS_MS
+			)
+				return;
+			return all.find(
+				(fu) =>
+					fu.status === "pending" &&
+					fu.scheduledFor <= now &&
+					(fu.nextAttemptAt ?? 0) <= now &&
+					isCurrentOwnerChat(fu.chatId),
+			);
+		});
+		if (!followUp) return;
 
-	// Hold the follow-ups lock for the whole cycle so message-path writers
-	// (addFollowUp, checkAndCancelResolvedFollowUps) queue behind it instead
-	// of clobbering the status changes made here.
-	await withFollowUpsLock(async () => {
-		const all = await loadFollowUps();
-		const now = Date.now();
-		let expired = expireStaleFollowUps(all);
-
-		// Rate limits
-		if (getSendsToday(all) >= MAX_SENDS_PER_DAY) {
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-		const lastSend = getLastSendTime(all);
-		if (now - lastSend < COOLDOWN_BETWEEN_SENDS_MS) {
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-
-		// Find pending follow-ups ready to send
-		const ready = all.filter(
-			(fu) =>
-				fu.status === "pending" &&
-				fu.scheduledFor <= now &&
-				isCurrentOwnerChat(fu.chatId),
-		);
-
-		// Process first ready follow-up
-		const followUp = ready[0];
-		if (!followUp) {
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-
-		// Check if there's an active conversation (don't interrupt)
+		const update = (change: (current: FollowUp) => boolean) =>
+			withFollowUpsLock(async () => {
+				const all = await loadFollowUps();
+				const current = all.find((entry) => entry.id === followUp.id);
+				if (!current || !change(current)) return false;
+				await saveFollowUps(all);
+				return true;
+			});
+		const retry = (current: FollowUp) => {
+			if (current.attempts >= MAX_ATTEMPTS) current.status = "expired";
+			else {
+				current.status = "pending";
+				current.nextAttemptAt =
+					clock() + 5 * 60_000 * 2 ** Math.max(0, current.attempts - 1);
+			}
+		};
 		const buffer = await loadSensory(followUp.chatId);
-		if (now - buffer.lastActivity < ACTIVE_CONVERSATION_MS) {
-			log.debug("[follow-ups] Active conversation detected, postponing");
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-
-		// Check if user already mentioned the topic in recent messages
+		if (clock() - buffer.lastActivity < ACTIVE_CONVERSATION_MS) return;
 		const recentText = buffer.messages
 			.filter(
 				(m) =>
@@ -298,71 +305,65 @@ export async function checkAndSendFollowUps(
 					[followUp],
 				)
 			: new Set<string>();
-		if (matched === null) {
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-		if (matched.has(followUp.id)) {
-			followUp.status = "cancelled";
-			await saveFollowUps(all);
-			log.debug(
-				`[follow-ups] Cancelled (topic already discussed): ${followUp.id}`,
-			);
+		if (matched === null || matched.has(followUp.id)) {
+			await update((current) => {
+				if (current.status !== "pending") return false;
+				if (matched) current.status = "cancelled";
+				else retry(current);
+				return true;
+			});
 			return;
 		}
 
-		if (!isCurrentOwnerChat(followUp.chatId)) {
-			if (expired) await saveFollowUps(all);
-			return;
-		}
-
-		// Generate and send
-		followUp.attempts++;
-		expired = false; // any expirations get persisted by the saves below
-		let deliveryAttempted = false;
-
+		let reservation: number | undefined;
+		let message: string;
 		try {
-			const message = await dependencies.generate(followUp);
-
-			if (!isCurrentOwnerChat(followUp.chatId)) {
-				await saveFollowUps(all);
-				return;
-			}
-
-			if (!message.trim()) {
-				log.debug("[follow-ups] Empty message generated, skipping");
-				if (followUp.attempts >= MAX_ATTEMPTS) {
-					followUp.status = "expired";
-				}
-				await saveFollowUps(all);
-				return;
-			}
-
-			// Send the message (brief typing pulse first — receipt feedback and
-			// a more human cadence for proactive messages)
+			message = await dependencies.generate(followUp);
+			if (!message.trim()) throw new Error("Empty follow-up");
+			if (!allowed() || !isCurrentOwnerChat(followUp.chatId)) return;
 			await dependencies.pulse(api, followUp.chatId);
-			if (!isCurrentOwnerChat(followUp.chatId)) {
-				await saveFollowUps(all);
+			if (
+				!allowed() ||
+				!isCurrentOwnerChat(followUp.chatId) ||
+				clock() - (await loadSensory(followUp.chatId)).lastActivity <
+					ACTIVE_CONVERSATION_MS
+			)
 				return;
-			}
-			deliveryAttempted = true;
-			await withMarkdownFallback((parseMode) =>
+
+			const attemptedAt = clock();
+			const reserved = await update((current) => {
+				if (
+					current.status !== "pending" ||
+					current.attempts !== followUp.attempts
+				)
+					return false;
+				current.attempts++;
+				current.status = "expired";
+				current.deliveryUnconfirmedAt = attemptedAt;
+				return true;
+			});
+			if (!reserved) return;
+			reservation = attemptedAt;
+			const delivered = await withMarkdownFallback((parseMode) =>
 				api.sendMessage(
 					followUp.chatId,
 					message,
 					parseMode ? { parse_mode: parseMode } : {},
 				),
 			);
-
-			followUp.status = "sent";
-			followUp.sentAt = Date.now();
-			log.debug(`[follow-ups] Sent follow-up for: ${followUp.id}`);
-
-			// Save bot message to sensory buffer for conversational continuity
+			await update((current) => {
+				if (current.deliveryUnconfirmedAt !== attemptedAt) return false;
+				current.status = "sent";
+				current.sentAt = clock();
+				delete current.deliveryUnconfirmedAt;
+				delete current.nextAttemptAt;
+				return true;
+			});
 			const botMessage: ConversationMessage = {
 				role: "model",
 				content: message,
-				timestamp: Date.now(),
+				timestamp: clock(),
+				telegramMessageId: delivered?.message_id,
 			};
 			await withChatLock(followUp.chatId, async () => {
 				const fresh = await loadSensory(followUp.chatId);
@@ -374,30 +375,26 @@ export async function checkAndSendFollowUps(
 					);
 			});
 		} catch (error) {
-			log.error("[follow-ups] Error sending follow-up:", error);
-			if (
-				followUp.status === "pending" &&
-				deliveryAttempted &&
-				!isTelegramRejection(error)
-			) {
-				// Telegram may have accepted the message. Keep the entry for inspection,
-				// but never resend the same question on the next checker tick.
-				followUp.status = "expired";
-				followUp.deliveryUnconfirmedAt = Date.now();
-				log.warn(
-					"[follow-ups] Unconfirmed delivery; automatic resend disabled",
-				);
-			} else if (
-				followUp.status === "pending" &&
-				followUp.attempts >= MAX_ATTEMPTS
-			) {
-				followUp.status = "expired";
-				log.debug(`[follow-ups] Max attempts reached for: ${followUp.id}`);
-			}
+			log.error("[follow-ups] Follow-up could not finish:", error);
+			await update((current) => {
+				if (reservation !== undefined) {
+					if (
+						!isTelegramRejection(error) ||
+						current.deliveryUnconfirmedAt !== reservation
+					)
+						return false;
+					delete current.deliveryUnconfirmedAt;
+				} else {
+					if (current.status !== "pending") return false;
+					current.attempts++;
+				}
+				retry(current);
+				return true;
+			});
 		}
-
-		await saveFollowUps(all);
-	});
+	} finally {
+		followUpTickRunning = false;
+	}
 }
 
 // --- Detection hook (called from handlers) ---
