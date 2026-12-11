@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateBackgroundResponse } from "../ai/core.ts";
+import { parseModelJson } from "../ai/model-json.ts";
 import { BOT_TZ, formatDateTime, getDateString } from "../bot-time.ts";
 import {
 	CHARACTER_COHERENCE,
@@ -8,7 +9,6 @@ import {
 import { log } from "../logger.ts";
 import { currentOperationSignal } from "../operation-deadline.ts";
 import type { ChatMessage } from "../providers/types.ts";
-import { parseModelJson } from "./model-json.ts";
 import {
 	type Interpretation,
 	interpretationSchema,

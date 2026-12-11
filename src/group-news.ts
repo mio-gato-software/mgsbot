@@ -1,6 +1,7 @@
 import type { Api } from "grammy";
 import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "./ai/core.ts";
+import { parseModelJson } from "./ai/model-json.ts";
 import { trackBackground } from "./background-tasks.ts";
 import { botNow, getDateString, getWeekStart } from "./bot-time.ts";
 import { isBotConfigured } from "./config.ts";
@@ -125,7 +126,7 @@ async function learnInterests(
 		[{ role: "user", content: JSON.stringify(evidence) }],
 		"group-news-interests",
 	);
-	return interestsSchema.parse(JSON.parse(response));
+	return interestsSchema.parse(parseModelJson(response));
 }
 
 /** Choose across public interests AND everyday local life, not simply search rank. */
@@ -168,7 +169,7 @@ Choose by substance, freshness and conversational appeal, not sensationalism, ou
 				.min(-1)
 				.max(stories.length - 1),
 		})
-		.parse(JSON.parse(response)).index;
+		.parse(parseModelJson(response)).index;
 }
 
 async function composeNews(
@@ -283,17 +284,26 @@ export class GroupNewsService {
 		const now = this.deps.now();
 		const path = memoryPath("group-news", `${chatId}.json`);
 		const week = getWeekStart(now);
-		const state = await readStore(path, groupNewsSchema, () =>
-			groupNewsSchema.parse({ week, dueAt: scheduleGroupNews(now) }),
-		);
+		let changed = false;
+		const state = await readStore(path, groupNewsSchema, () => {
+			changed = true;
+			return groupNewsSchema.parse({ week, dueAt: scheduleGroupNews(now) });
+		});
 		const save = () => writeStore(path, state, groupNewsSchema, true);
 		if (state.week !== week) {
 			state.week = week;
 			state.dueAt = scheduleGroupNews(now);
+			changed = true;
 		}
-		state.stories = state.stories.filter((s) => now - s.fetchedAt < 2 * DAY);
-		state.recent = state.recent.filter((s) => now - s.sentAt < 90 * DAY);
-		await save();
+		const stories = state.stories.filter((s) => now - s.fetchedAt < 2 * DAY);
+		const recent = state.recent.filter((s) => now - s.sentAt < 90 * DAY);
+		changed ||=
+			stories.length !== state.stories.length ||
+			recent.length !== state.recent.length;
+		state.stories = stories;
+		state.recent = recent;
+		if (changed) await save();
+		if (state.attemptedWeek === week) return;
 		if (state.researchDay !== getDateString(now)) {
 			// Reserve even failures so a bad provider cannot cause minute-by-minute costs.
 			state.researchDay = getDateString(now);
@@ -318,8 +328,7 @@ export class GroupNewsService {
 			botNow(this.deps.now()).hour() >= 8 &&
 			botNow(this.deps.now()).hour() < 21 &&
 			canAutoReplyInGroup(chatId, this.deps.now());
-		if (state.attemptedWeek === week || now < state.dueAt || !eligible())
-			return;
+		if (now < state.dueAt || !eligible()) return;
 		const buffer = await loadSensory(chatId);
 		if (now - buffer.lastActivity < 15 * 60_000) return;
 		// Recheck at delivery time, rather than posting yesterday's cached discovery.

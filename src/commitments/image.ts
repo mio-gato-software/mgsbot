@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generateBackgroundResponse } from "../ai/core.ts";
+import { parseModelJson } from "../ai/model-json.ts";
 import {
 	resolveGeminiVisionModel,
 	resolveOpenAIVisionModel,
@@ -16,7 +17,6 @@ import { withDeadline } from "../operation-deadline.ts";
 import { GeminiChatProvider } from "../providers/gemini.ts";
 import { OpenAIChatProvider } from "../providers/openai.ts";
 import type { ChatMessage } from "../providers/types.ts";
-import { parseModelJson } from "./model-json.ts";
 import {
 	type ReportImage,
 	reportImageSchema,

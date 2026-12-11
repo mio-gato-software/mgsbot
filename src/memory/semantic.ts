@@ -277,14 +277,30 @@ export async function addSemanticFacts(
 				.map((fact) => fact.id);
 			newFact.embeddingModel ??= getEmbeddingModel();
 			newFact.embeddingDim = newFact.embedding.length;
+			const hasSubject =
+				!!newFact.subject?.trim() || newFact.subjectUserId !== undefined;
 
-			// Find similar existing facts by embedding
+			// The model sees a bounded candidate list; local dedup can check all comparable facts.
 			let merged = false;
-			for (const existing of newFact.supersedes.length
+			const candidates = newFact.supersedes.length
 				? []
-				: findDedupCandidates(comparable, newFact, undefined, identities)) {
-				if (requestedReplacements.has(existing.id)) continue;
-				if (!sameFactSubject(existing, newFact, identities)) continue;
+				: comparable
+						.filter(
+							(existing) =>
+								isFactActive(existing, now) &&
+								existing.category === newFact.category &&
+								sameFactSubject(existing, newFact, identities) &&
+								(hasSubject ||
+									existing.sourceChatId === newFact.sourceChatId) &&
+								!requestedReplacements.has(existing.id),
+						)
+						.sort(
+							(a, b) =>
+								b.importance - a.importance ||
+								(b.lastConfirmed ?? b.createdAt) -
+									(a.lastConfirmed ?? a.createdAt),
+						);
+			for (const existing of candidates) {
 				if (!canCompareEmbedding(newFact.embedding, existing)) continue;
 				const similarity = cosineSimilarity(
 					newFact.embedding,

@@ -112,6 +112,42 @@ async function queue() {
 	await spoolChunk({ chatId, messages, reason: "overflow" });
 }
 
+test("overflow arriving during promotion is drained before the worker exits", async () => {
+	await queue();
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const evaluate = dependencies.evaluate;
+	dependencies.evaluate = async (...args) => {
+		started.resolve();
+		await release.promise;
+		return evaluate(...args);
+	};
+	const draining = drainPromotionSpool(chatId, dependencies, {
+		flushNarrative: true,
+	});
+	await started.promise;
+	await spoolChunk({
+		chatId,
+		messages: [
+			{
+				role: "user",
+				id: "later-overflow",
+				content: "A later update",
+				timestamp: stamp + 10_000,
+			},
+		],
+		reason: "overflow",
+	});
+	try {
+		await drainPromotionSpool(chatId, dependencies);
+	} finally {
+		release.resolve();
+	}
+	await draining;
+	expect(evaluated).toBe(2);
+	expect(await loadPromotionSpool(chatId)).toEqual([]);
+});
+
 test("a promoted fact from a private conversation never enters the group context", async () => {
 	await queue();
 	await drainPromotionSpool(chatId, dependencies, { flushNarrative: true });

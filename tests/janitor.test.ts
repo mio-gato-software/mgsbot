@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { applyFactRetirements, clusterFactsBySubject } from "../src/janitor.ts";
+import {
+	applyFactRetirements,
+	clusterFactsBySubject,
+	runSemanticJanitor,
+} from "../src/janitor.ts";
+import {
+	addSemanticFacts,
+	loadSemanticStore,
+	saveSemanticStore,
+} from "../src/memory/semantic.ts";
 import type { SemanticFact } from "../src/types.ts";
 
 function makeFact(
@@ -17,6 +26,58 @@ function makeFact(
 		...overrides,
 	};
 }
+
+test("janitor can retry a transient review failure on the same day", async () => {
+	const before = await loadSemanticStore();
+	const now = Date.parse("2040-01-01T12:00:00Z");
+	try {
+		await saveSemanticStore(
+			Array.from({ length: 6 }, (_, i) => makeFact({ id: `review-${i}` })),
+		);
+		expect(
+			(
+				await runSemanticJanitor({
+					now,
+					review: async () => {
+						throw new Error("unavailable");
+					},
+				})
+			).clustersReviewed,
+		).toBe(0);
+		expect(
+			(await runSemanticJanitor({ now, review: async () => [] }))
+				.clustersReviewed,
+		).toBe(1);
+	} finally {
+		await saveSemanticStore(before);
+	}
+});
+
+test("local dedup reaches similar facts outside the model candidate limit", async () => {
+	const before = await loadSemanticStore();
+	try {
+		await saveSemanticStore([
+			...Array.from({ length: 30 }, (_, i) =>
+				makeFact({
+					id: `unrelated-${i}`,
+					embedding: [0, 1],
+					importance: 5,
+				}),
+			),
+			makeFact({ id: "matching", embedding: [1, 0], importance: 1 }),
+		]);
+		await addSemanticFacts([
+			makeFact({ id: "incoming", embedding: [1, 0], importance: 1 }),
+		]);
+		const stored = await loadSemanticStore();
+		expect(stored).toHaveLength(31);
+		expect(
+			stored.find((fact) => fact.id === "matching")?.appliedFactIds,
+		).toContain("incoming");
+	} finally {
+		await saveSemanticStore(before);
+	}
+});
 
 describe("clusterFactsBySubject", () => {
 	test("groups active facts by category and normalized subject", () => {
