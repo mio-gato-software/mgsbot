@@ -180,8 +180,7 @@ export async function retrieveMemoryContext(
 			queryEmbedding: embedding,
 			subjects,
 			subjectUserIds,
-			filterPersonFacts:
-				isGroup && (subjects.length > 0 || subjectUserIds.length > 0),
+			filterPersonFacts: subjects.length > 0 || subjectUserIds.length > 0,
 			identities,
 			chatId,
 		}),

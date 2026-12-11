@@ -745,3 +745,74 @@ export async function decayConfidence(now = Date.now()): Promise<{
 		return { total: store.length, removed: 0, archived };
 	});
 }
+
+/**
+ * Search active (non-retired, non-archived) semantic facts for owner inspection.
+ * When query is omitted, lists permanent facts first so core biographical data
+ * can be audited quickly from DM.
+ */
+export async function searchActiveSemanticFacts(
+	query?: string,
+	maxCount = 15,
+): Promise<SemanticFact[]> {
+	const store = await loadSemanticStore();
+	const now = Date.now();
+	const normalizedQuery = query ? normalizeName(query).trim() : "";
+
+	const active = store.filter(
+		(fact) => isFactActive(fact, now) && !fact.archivedAt,
+	);
+	const filtered = normalizedQuery
+		? active.filter((fact) => {
+				const haystack = normalizeName(
+					`${fact.id} ${fact.subject ?? ""} ${fact.category} ${fact.content}`,
+				);
+				return haystack.includes(normalizedQuery);
+			})
+		: active.filter((fact) => fact.permanent);
+
+	return filtered
+		.sort(
+			(a, b) =>
+				Number(b.permanent === true) - Number(a.permanent === true) ||
+				b.importance - a.importance ||
+				(b.lastConfirmed ?? b.createdAt) - (a.lastConfirmed ?? a.createdAt),
+		)
+		.slice(0, maxCount);
+}
+
+export type RetireFactResult =
+	| { status: "retired"; fact: SemanticFact }
+	| { status: "not_found" }
+	| { status: "ambiguous"; matches: SemanticFact[] };
+
+/**
+ * Soft-retire a single active fact (including permanent facts) on explicit
+ * owner command. Matches exact id or a unique id prefix (>= 8 chars).
+ */
+export async function retireSemanticFactByOwner(
+	idOrPrefix: string,
+	now = Date.now(),
+): Promise<RetireFactResult> {
+	const needle = idOrPrefix.trim();
+	if (!needle) return { status: "not_found" };
+
+	return withSemanticLock(async () => {
+		const store = await loadSemanticStore();
+		const active = store.filter((fact) => isFactActive(fact, now));
+		let matches = active.filter((fact) => fact.id === needle);
+		if (matches.length === 0 && needle.length >= 8) {
+			matches = active.filter((fact) => fact.id.startsWith(needle));
+		}
+		if (matches.length === 0) return { status: "not_found" };
+		if (matches.length > 1) return { status: "ambiguous", matches };
+
+		const target = matches[0];
+		if (!target) return { status: "not_found" };
+		target.supersededBy = "owner-retired";
+		target.validUntil = now;
+		target.confidence = 0;
+		await saveSemanticStore(store);
+		return { status: "retired", fact: target };
+	});
+}

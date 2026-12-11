@@ -22,9 +22,12 @@ import {
 } from "../src/memory/promotion-spool.ts";
 import {
 	addSemanticFacts,
+	getPermanentFacts,
 	getRelevantExistingFactsForDedup,
 	loadSemanticStore,
+	retireSemanticFactByOwner,
 	saveSemanticStore,
+	searchActiveSemanticFacts,
 } from "../src/memory/semantic.ts";
 import {
 	addMessageToSensory,
@@ -556,5 +559,152 @@ describe("group person attribution and memory isolation", () => {
 		expect(stored?.content).toContain("originally from Tomás Ríos");
 		expect(stored?.content).toContain("NOT written by Marta Cruz");
 		expect(stored?.userText).toBeUndefined();
+	});
+
+	test("filters unmentioned group members' permanent facts out of DM prompts unless mentioned", async () => {
+		const ownerId = 770701;
+		const friendId = 770702;
+		await registerIdentity(ownerId, "Luis Dueño");
+		await registerIdentity(friendId, "Marcos Amigo");
+
+		const now = Date.now();
+		await addSemanticFacts([
+			{
+				id: "perm-owner",
+				category: "person",
+				subject: "Luis Dueño",
+				subjectUserId: ownerId,
+				content: "Luis Dueño tiene una hija llamada Clara",
+				permanent: true,
+				embedding: [1, 0, 0],
+				importance: 5,
+				confidence: 1,
+				createdAt: now,
+				lastConfirmed: now,
+				sourceChatId: ownerId,
+			},
+			{
+				id: "perm-friend-group",
+				category: "person",
+				subject: "Marcos Amigo",
+				subjectUserId: friendId,
+				content: "Marcos Amigo tiene dos hijos",
+				permanent: true,
+				scope: "person",
+				embedding: [0, 1, 0],
+				importance: 5,
+				confidence: 1,
+				createdAt: now,
+				lastConfirmed: now,
+				sourceChatId: groupChatId,
+			},
+		]);
+
+		// In DM without mentioning Marcos, only owner's permanent facts load
+		const dmOnlyOwner = await retrieveMemoryContext(
+			{
+				chatId: ownerId,
+				messages: [
+					{
+						role: "user",
+						name: "Luis Dueño",
+						userId: ownerId,
+						content: "Dime todo lo que recuerdas de mí",
+						timestamp: now,
+					},
+				],
+			},
+			{
+				queryEmbedding: async () => ({
+					embedding: [1, 0, 0],
+					text: "Dime todo lo que recuerdas de mí",
+				}),
+			},
+		);
+		expect(dmOnlyOwner.permanentFacts.map((f) => f.id)).toEqual(["perm-owner"]);
+
+		// Mentioning Marcos in DM brings in Marcos's permanent facts on demand
+		const dmMentioningFriend = await retrieveMemoryContext(
+			{
+				chatId: ownerId,
+				messages: [
+					{
+						role: "user",
+						name: "Luis Dueño",
+						userId: ownerId,
+						content: "¿Cómo está Marcos Amigo?",
+						timestamp: now,
+					},
+				],
+			},
+			{
+				queryEmbedding: async () => ({
+					embedding: [0, 1, 0],
+					text: "¿Cómo está Marcos Amigo?",
+				}),
+			},
+		);
+		expect(dmMentioningFriend.permanentFacts.map((f) => f.id).sort()).toEqual([
+			"perm-friend-group",
+			"perm-owner",
+		]);
+	});
+
+	test("owner searchActiveSemanticFacts and retireSemanticFactByOwner can inspect and soft-retire permanent facts", async () => {
+		const now = Date.now();
+		await addSemanticFacts([
+			{
+				id: "fact_perm_poison_1234",
+				category: "person",
+				subject: "Luis Dueño",
+				content: "Luis Dueño is Marcos's full name",
+				permanent: true,
+				embedding: [1, 0, 0],
+				importance: 5,
+				confidence: 1,
+				createdAt: now,
+				lastConfirmed: now,
+				sourceChatId: groupChatId,
+			},
+			{
+				id: "fact_perm_good_5678",
+				category: "person",
+				subject: "Luis Dueño",
+				content: "Luis Dueño was born in Valparaíso",
+				permanent: true,
+				embedding: [0, 1, 0],
+				importance: 5,
+				confidence: 1,
+				createdAt: now,
+				lastConfirmed: now,
+				sourceChatId: groupChatId,
+			},
+		]);
+
+		const listed = await searchActiveSemanticFacts();
+		expect(listed.map((f) => f.id).sort()).toEqual([
+			"fact_perm_good_5678",
+			"fact_perm_poison_1234",
+		]);
+
+		const found = await searchActiveSemanticFacts("Marcos");
+		expect(found.map((f) => f.id)).toEqual(["fact_perm_poison_1234"]);
+
+		// Ambiguous prefix refuses to guess
+		const ambiguous = await retireSemanticFactByOwner("fact_perm_");
+		expect(ambiguous.status).toBe("ambiguous");
+
+		// Unique prefix soft-retires the permanent fact
+		const retired = await retireSemanticFactByOwner("fact_perm_poison");
+		expect(retired.status).toBe("retired");
+		if (retired.status === "retired") {
+			expect(retired.fact.supersededBy).toBe("owner-retired");
+		}
+
+		// Retired permanent fact is no longer returned by retrieval or owner search
+		expect((await getPermanentFacts()).map((f) => f.id)).toEqual([
+			"fact_perm_good_5678",
+		]);
+		expect(await searchActiveSemanticFacts("Marcos")).toHaveLength(0);
 	});
 });
