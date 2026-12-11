@@ -47,13 +47,14 @@ import { registerIdentity } from "./identities.ts";
 import {
 	formatImageDimensions,
 	getMessageImage,
+	getRepliedBotImage,
 	prepareImageContext,
 	readImageDimensions,
 	selectRecentImage,
 } from "./image-context.ts";
 import { shouldGenerateImageNow } from "./image-scheduler.ts";
 import { log } from "./logger.ts";
-import { cleanupFile } from "./media-handlers.ts";
+import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
 import {
 	addMessageToSensory,
 	loadSensory,
@@ -284,6 +285,11 @@ export async function processConversation(
 
 		// Load sensory buffer and append the user turn atomically per chat.
 		const incomingImage = getMessageImage(ctx);
+		const botReplyImage = !incomingImage ? getRepliedBotImage(ctx) : undefined;
+		if (botReplyImage) {
+			userImagePath = undefined;
+			mediaAttachment = undefined;
+		}
 		if (incomingImage && !incomingImage.dimensions && userImagePath)
 			incomingImage.dimensions = await readImageDimensions(userImagePath);
 		const userTurnAlreadyRecorded = options?.userTurnAlreadyRecorded === true;
@@ -371,6 +377,7 @@ export async function processConversation(
 		if (
 			!isSimpleAssistantMode &&
 			(!skipHistoricalContext || options.groupQuestion) &&
+			!botReplyImage &&
 			!mediaAttachment &&
 			!userImagePath &&
 			!ctx.message?.document &&
@@ -379,6 +386,7 @@ export async function processConversation(
 			const recent = selectRecentImage(buffer.messages, userId);
 			if (
 				recent?.image &&
+				recent.image.fileId !== buffer.lastSelfie?.fileId &&
 				(!options.groupQuestion ||
 					(await dependencies.referencesRecentImage(
 						directUserText ?? userContent,
@@ -408,8 +416,9 @@ export async function processConversation(
 			}
 		}
 
+		const layoutReference = reference ?? botReplyImage;
 		const dimensions =
-			reference?.dimensions ??
+			layoutReference?.dimensions ??
 			(recoveredImagePath
 				? await readImageDimensions(recoveredImagePath)
 				: undefined);
@@ -417,6 +426,26 @@ export async function processConversation(
 		const referencePath = userImagePath;
 		const referenceMime =
 			mediaAttachment?.mimeType ?? reference?.mimeType ?? "image/jpeg";
+		const layoutQuestion =
+			"Describe the reusable visual design: orientation, colors, arrangement, headings and column order. Omit dated values.";
+		const describeLayout =
+			referencePath && reference
+				? () => describeImage(referencePath, referenceMime, layoutQuestion)
+				: botReplyImage && !isSimpleAssistantMode
+					? async () => {
+							const { filePath, mimeType } = await downloadImageByFileId(
+								ctx.api,
+								ctx.api.token,
+								botReplyImage.fileId,
+								botReplyImage.mimeType,
+							);
+							try {
+								return await describeImage(filePath, mimeType, layoutQuestion);
+							} finally {
+								await cleanupFile(filePath);
+							}
+						}
+					: undefined;
 		let taskResponse: string | undefined;
 		let taskDelivery: ScheduledMessage | undefined;
 		let reviewDraft: ReviewReportDraft | undefined;
@@ -444,9 +473,11 @@ export async function processConversation(
 								).slice(0, 4000),
 								isBot: ctx.message.reply_to_message.from?.id === ctx.me.id,
 							},
-							referenceImage: reference && {
+							referenceImage: layoutReference && {
 								size: imageSize,
-								description: description?.slice(0, 1200),
+								description: botReplyImage
+									? undefined
+									: description?.slice(0, 1200),
 							},
 							recentConversation: buffer.messages.slice(-7, -1).map((m) => ({
 								role: m.role,
@@ -465,15 +496,7 @@ export async function processConversation(
 							onReportReview: (review) => {
 								reviewDraft = review;
 							},
-							describeReference:
-								referencePath && reference
-									? () =>
-											describeImage(
-												referencePath,
-												referenceMime,
-												"Describe the reusable visual design: orientation, colors, arrangement, headings and column order. Omit dated values.",
-											)
-									: undefined,
+							describeReference: describeLayout,
 							reply: (text) => {
 								taskResponse = text;
 							},
