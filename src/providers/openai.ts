@@ -2,6 +2,7 @@ import type OpenAI from "openai";
 import { getOpenAIClient, openaiReasoningConfig } from "../ai/openai-client.ts";
 import { describeImagePrompt } from "../ai/vision.ts";
 import { log } from "../logger.ts";
+import { CHAT_TIMEOUT_MS } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
@@ -54,11 +55,14 @@ export class OpenAIChatProvider implements ChatProvider {
 		);
 
 		const response = await withRetry(async () => {
-			const res = await this.client.responses.create({
-				model: this.model,
-				input,
-				...openaiReasoningConfig(this.model),
-			});
+			const res = await this.client.responses.create(
+				{
+					model: this.model,
+					input,
+					...openaiReasoningConfig(this.model),
+				},
+				{ timeout: CHAT_TIMEOUT_MS },
+			);
 			return res;
 		});
 
@@ -83,23 +87,26 @@ export class OpenAIChatProvider implements ChatProvider {
 		log.debug("[OpenAIChatProvider] describeImage using model", this.model);
 
 		const response = await withRetry(async () => {
-			const res = await this.client.responses.create({
-				model: this.model,
-				input: [
-					{
-						role: "user",
-						content: [
-							{ type: "input_text", text: prompt },
-							{
-								type: "input_image",
-								image_url: `data:${mimeType};base64,${imageBase64}`,
-								detail: "auto",
-							},
-						],
-					},
-				],
-				...openaiReasoningConfig(this.model),
-			});
+			const res = await this.client.responses.create(
+				{
+					model: this.model,
+					input: [
+						{
+							role: "user",
+							content: [
+								{ type: "input_text", text: prompt },
+								{
+									type: "input_image",
+									image_url: `data:${mimeType};base64,${imageBase64}`,
+									detail: "auto",
+								},
+							],
+						},
+					],
+					...openaiReasoningConfig(this.model),
+				},
+				{ timeout: CHAT_TIMEOUT_MS },
+			);
 			return res;
 		});
 

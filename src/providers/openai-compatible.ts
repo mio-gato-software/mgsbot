@@ -1,6 +1,6 @@
 import { alertOwner, errorSummary } from "../alerts.ts";
 import { log } from "../logger.ts";
-import { requestSignal } from "../operation-deadline.ts";
+import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
 import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
@@ -63,7 +63,7 @@ export class OpenAiCompatibleChatProvider implements ChatProvider {
 		this.endpoint = options.endpoint;
 		this.apiKey = options.apiKey;
 		this.model = options.model;
-		this.timeoutMs = options.timeoutMs ?? 30_000;
+		this.timeoutMs = options.timeoutMs ?? CHAT_TIMEOUT_MS;
 		this.extraHeaders = options.extraHeaders ?? {};
 		this.extraBody = options.extraBody ?? {};
 	}

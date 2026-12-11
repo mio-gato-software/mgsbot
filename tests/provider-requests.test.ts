@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GeminiImageProvider } from "../src/image/gemini.ts";
+import { OpenAIImageProvider } from "../src/image/openai.ts";
+import { readImageReference } from "../src/image/reference.ts";
 import { AlibabaChatProvider } from "../src/providers/alibaba.ts";
 import { AnthropicChatProvider } from "../src/providers/anthropic.ts";
 import { AzureChatProvider } from "../src/providers/azure.ts";
@@ -251,6 +257,71 @@ test("DeepSeek sends thinking options through the actual SDK transport", async (
 	expect(
 		await new DeepSeekChatProvider().generateResponse("System", history),
 	).toBe("");
+});
+
+test("Anthropic keeps leading assistant context and returns every text block", async () => {
+	intercept({
+		content: [
+			{ type: "thinking", thinking: "Internal analysis" },
+			{ type: "text", text: "First paragraph." },
+			{ type: "text", text: "Second paragraph." },
+		],
+	});
+	const reply = await new AnthropicChatProvider().generateResponse("System", [
+		{ role: "assistant", content: "Earlier answer" },
+		{ role: "user", content: "Could you expand?" },
+		{ role: "user", content: "Use two paragraphs." },
+	]);
+	expect(reply).toBe("First paragraph.\nSecond paragraph.");
+	expect(await calls[0]?.json()).toMatchObject({
+		messages: [
+			{ role: "user", content: expect.any(String) },
+			{ role: "assistant", content: "Earlier answer" },
+			{ role: "user", content: "Could you expand?\n\nUse two paragraphs." },
+		],
+	});
+});
+
+test("reference image keeps its real format, requested canvas and labels", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "mgsbot-image-request-"));
+	try {
+		const gif = Buffer.from(
+			"R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+			"base64",
+		);
+		const path = join(dir, "legacy.jpg");
+		await writeFile(path, gif);
+		expect((await readImageReference(path)).type).toBe("image/png");
+		const webp = await new Bun.Image(gif).webp().buffer();
+		await writeFile(path, webp);
+
+		intercept({ data: [{ b64_json: "aW1hZ2U=" }] });
+		await new OpenAIImageProvider().generateImage(
+			"Include location labels",
+			path,
+			{
+				allowText: true,
+				dimensions: { width: 800, height: 1200 },
+			},
+		);
+		const form = await calls[0]?.formData();
+		expect(form?.get("size")).toBe("1024x1536");
+		expect(form?.get("prompt")).toContain("Render the requested text");
+		expect(form?.get("image")).toMatchObject({
+			name: "reference.webp",
+			type: "image/webp",
+		});
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("Gemini image availability follows keys loaded after module import", () => {
+	const provider = new GeminiImageProvider();
+	delete process.env.GOOGLE_API_KEY;
+	expect(provider.isAvailable()).toBe(false);
+	process.env.GOOGLE_API_KEY = "test-google";
+	expect(provider.isAvailable()).toBe(true);
 });
 
 test("OpenAI Responses includes images only on user turns and preserves history", async () => {

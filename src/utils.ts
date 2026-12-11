@@ -19,6 +19,45 @@ import {
 } from "./operation-deadline.ts";
 import { withPersistenceLock } from "./persistence-coordination.ts";
 
+function httpStatus(error: unknown): number | undefined {
+	if (!(error instanceof Error)) return undefined;
+	if ("status" in error && typeof error.status === "number")
+		return error.status;
+	if ("statusCode" in error && typeof error.statusCode === "number") {
+		return error.statusCode;
+	}
+}
+
+const transientNetworkCodes = new Set([
+	"EAI_AGAIN",
+	"ECONNRESET",
+	"ECONNREFUSED",
+	"EPIPE",
+	"ETIMEDOUT",
+	"UND_ERR_CONNECT_TIMEOUT",
+	"UND_ERR_SOCKET",
+]);
+
+function isTransientNetworkError(error: unknown): boolean {
+	for (let depth = 0; error instanceof Error && depth < 4; depth++) {
+		if (
+			error.name === "AbortError" ||
+			error.constructor.name === "APIUserAbortError"
+		) {
+			return false;
+		}
+		if (
+			"code" in error &&
+			typeof error.code === "string" &&
+			transientNetworkCodes.has(error.code)
+		) {
+			return true;
+		}
+		error = error.cause;
+	}
+	return false;
+}
+
 /** Bound UTF-16 length without cutting a supplementary Unicode character in half. */
 export function truncateText(text: string, maxChars: number): string {
 	const end = Math.min(text.length, Math.max(0, Math.trunc(maxChars)));
@@ -110,18 +149,15 @@ export async function withRetry<T>(
 				if (attempt === maxAttempts) throw error;
 				const message = error instanceof Error ? error.message : String(error);
 				const isTimeout = isTimeoutError(error);
-				const status =
-					error instanceof Error &&
-					"status" in error &&
-					typeof error.status === "number"
-						? error.status
-						: undefined;
+				const status = httpStatus(error);
 				const isRetryable = policy
 					? policy.shouldRetry(error)
 					: isTimeout ||
 						(status !== undefined
 							? [429, 500, 502, 503, 504].includes(status)
-							: message.includes("429") || message.includes("503"));
+							: isTransientNetworkError(error) ||
+								message.includes("429") ||
+								message.includes("503"));
 				if (!isRetryable) throw error;
 				const defaultDelay = baseDelayMs * 2 ** (attempt - 1);
 				const delay = policy?.delayMs?.(error, defaultDelay) ?? defaultDelay;
@@ -129,6 +165,13 @@ export async function withRetry<T>(
 			}
 		}
 		throw new Error("withRetry: unreachable");
+	});
+}
+
+// Retry an explicitly rejected media request without replaying uncertain work.
+export function withRateLimitRetry<T>(fn: () => Promise<T>): Promise<T> {
+	return withRetry(fn, 2, 1000, {
+		shouldRetry: (error) => httpStatus(error) === 429,
 	});
 }
 

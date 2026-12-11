@@ -1,7 +1,44 @@
 import { describe, expect, test } from "bun:test";
-import { isFileNotFound, withRetry } from "../src/utils.ts";
+import { isFileNotFound, withRateLimitRetry, withRetry } from "../src/utils.ts";
 
 describe("withRetry", () => {
+	test("retries a transient connection error inside an SDK wrapper", async () => {
+		const cause = Object.assign(new Error("connection reset"), {
+			code: "ECONNRESET",
+		});
+		let attempts = 0;
+		expect(
+			await withRetry(
+				async () => {
+					if (++attempts === 1) throw new Error("Connection error", { cause });
+					return "ok";
+				},
+				2,
+				1,
+			),
+		).toBe("ok");
+		expect(attempts).toBe(2);
+	});
+
+	test("media retry requires a confirmed rate limit", async () => {
+		let calls = 0;
+		const error = Object.assign(new Error("503 or 429"), { status: 503 });
+		await expect(
+			withRateLimitRetry(async () => {
+				calls++;
+				throw error;
+			}),
+		).rejects.toBe(error);
+		expect(calls).toBe(1);
+		expect(
+			await withRateLimitRetry(async () => {
+				if (++calls === 2)
+					throw Object.assign(new Error("Rate limited"), { statusCode: 429 });
+				return "ok";
+			}),
+		).toBe("ok");
+		expect(calls).toBe(3);
+	});
 	for (const status of [429, 500, 502, 503, 504]) {
 		test(`retries typed HTTP ${status} failures up to the shared limit`, async () => {
 			let attempts = 0;

@@ -56,7 +56,8 @@ async function generateGeminiBackgroundResponse(
 	messages: ChatMessage[],
 	model: string,
 ): Promise<BackgroundResult> {
-	if (!backgroundAI) backgroundAI = createGoogleClient();
+	if (!backgroundAI)
+		backgroundAI = createGoogleClient(undefined, BACKGROUND_TIMEOUT_MS);
 	const response = await backgroundAI.models.generateContent({
 		model,
 		config: systemPrompt ? { systemInstruction: systemPrompt } : {},
@@ -91,14 +92,17 @@ async function generateOpenAIBackgroundResponse(
 			content: msg.content,
 		})),
 	];
-	const response = await getOpenAIClient().responses.create({
-		model,
-		input,
-		...openaiReasoningConfig(
+	const response = await getOpenAIClient().responses.create(
+		{
 			model,
-			reasoning ? "low" : resolveOpenAIBackgroundReasoningEffort(),
-		),
-	});
+			input,
+			...openaiReasoningConfig(
+				model,
+				reasoning ? "low" : resolveOpenAIBackgroundReasoningEffort(),
+			),
+		},
+		{ timeout: BACKGROUND_TIMEOUT_MS },
+	);
 	return {
 		text: response.output_text ?? "",
 		usage: {
@@ -170,6 +174,7 @@ async function generateBackgroundWithinDeadline(
 									model,
 									"BACKGROUND_PROVIDER=fal",
 									options.reasoning ?? false,
+									BACKGROUND_TIMEOUT_MS,
 								).generateResponseWithUsage(systemPrompt, messages)
 							: provider === "openai"
 								? generateOpenAIBackgroundResponse(

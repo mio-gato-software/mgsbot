@@ -1,5 +1,3 @@
-import * as fs from "node:fs";
-import { toFile } from "openai";
 import { getOpenAIClient } from "../ai/openai-client.ts";
 import {
 	resolveOpenAIImageModel,
@@ -9,19 +7,16 @@ import {
 import { log } from "../logger.ts";
 import {
 	characterReferencePrompt,
+	imageTextInstruction,
 	noImageText,
 	userImageEditPrompt,
 } from "./prompts.ts";
+import { readImageReference } from "./reference.ts";
 import {
 	gptReportCanvas,
 	type ImageGenerationOptions,
 	type ImageProvider,
 } from "./types.ts";
-
-function mimeFromPath(filePath: string): string {
-	const ext = filePath.split(".").pop()?.toLowerCase() ?? "jpg";
-	return ext === "png" ? "image/png" : "image/jpeg";
-}
 
 async function bufferFromImageResponse(response: {
 	data?: Array<{ b64_json?: string | null }>;
@@ -66,16 +61,17 @@ export class OpenAIImageProvider implements ImageProvider {
 
 		if (referenceImagePath) {
 			return this.requestImageEdit(
-				`${characterReferencePrompt(prompt)} ${noImageText}`,
+				`${characterReferencePrompt(prompt)} ${imageTextInstruction(options?.allowText)}`,
 				referenceImagePath,
+				size,
 			);
 		}
 
 		const response = await getOpenAIClient().images.generate(
 			{
 				model,
-				prompt: `Generate an image of: ${prompt}. ${options?.allowText ? "Render the requested text and numeric data accurately and legibly." : noImageText}`,
-				size: size as "1024x1024",
+				prompt: `Generate an image of: ${prompt}. ${imageTextInstruction(options?.allowText)}`,
+				size,
 				quality: quality as "high",
 			},
 			{ timeout: 300_000 },
@@ -94,24 +90,22 @@ export class OpenAIImageProvider implements ImageProvider {
 	private async requestImageEdit(
 		prompt: string,
 		imagePath: string,
+		size = resolveOpenAIImageSize(),
 	): Promise<Buffer> {
 		if (!process.env.OPENAI_API_KEY) {
 			throw new Error("OPENAI_API_KEY is required for OpenAI image editing");
 		}
 
 		const model = resolveOpenAIImageModel();
-		const size = resolveOpenAIImageSize();
 		const quality = resolveOpenAIImageQuality();
 
-		const image = await toFile(fs.createReadStream(imagePath), "image.png", {
-			type: mimeFromPath(imagePath),
-		});
+		const image = await readImageReference(imagePath);
 		const response = await getOpenAIClient().images.edit(
 			{
 				model,
 				image,
 				prompt,
-				size: size as "1024x1024",
+				size,
 				quality: quality as "high",
 			},
 			{ timeout: 300_000 },

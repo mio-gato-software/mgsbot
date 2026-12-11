@@ -169,6 +169,9 @@ describe("independent support axes", () => {
 		};
 		expect(resolveClassifierProvider(env)).toBe("fal");
 		expect(resolveClassifierModel(env)).toBe("deepseek/deepseek-v4.1-flash");
+		expect(resolveClassifierModel({ ...env, CLASSIFIER_MODEL: "" })).toBe(
+			"openai/gpt-6-luna",
+		);
 		expect(supportProviderHasKey("fal", env)).toBe(true);
 	});
 });

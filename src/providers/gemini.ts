@@ -6,6 +6,7 @@ import type {
 } from "@google/genai";
 import { createGoogleClient } from "../ai/google-client.ts";
 import { log } from "../logger.ts";
+import { CHAT_TIMEOUT_MS } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
@@ -53,7 +54,7 @@ export class GeminiChatProvider implements ChatProvider {
 				"GOOGLE_API_KEY is required when CHAT_PROVIDER=gemini (or unset)",
 			);
 		}
-		this.ai = createGoogleClient(apiKey);
+		this.ai = createGoogleClient(apiKey, CHAT_TIMEOUT_MS);
 		this.model = model ?? resolveChatModel("gemini");
 	}
 
