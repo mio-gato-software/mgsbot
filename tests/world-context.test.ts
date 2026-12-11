@@ -55,6 +55,36 @@ test("unconfigured search omits all functionality, disk writes and network reque
 	expect(await readdir(f.directory)).toEqual([]);
 });
 
+test("an in-flight read leaves other chats' searches and context available", async () => {
+	const f = await fixture();
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const service = new WorldContextService({
+		...f.options,
+		readEnabled: () => true,
+		read: async (url) => {
+			entered.resolve();
+			await resume.promise;
+			return {
+				url,
+				content: "Read completed",
+				method: "static page text",
+				checkedAt: new Date(f.options.now()).toISOString(),
+				limitation: "",
+			};
+		},
+	});
+	const slowRead = service.read(1, "https://example.com/slow");
+	await entered.promise;
+	try {
+		await service.search(2, { query: "current event" });
+		expect(await service.context(2)).toContain("Evidence for current event");
+	} finally {
+		resume.resolve();
+	}
+	expect(await slowRead).toContain("Read completed");
+}, 1000);
+
 test("cached queries survive restart, stay private to their chat, and do not renew expiry", async () => {
 	const f = await fixture();
 	await f.service.search(1, { query: "a public event", freshness: "pw" });

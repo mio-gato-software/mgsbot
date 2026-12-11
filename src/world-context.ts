@@ -4,6 +4,7 @@ import { z } from "zod";
 import { readPublicPage } from "./browser-reader.ts";
 import { log } from "./logger.ts";
 import { readStore, writeStore } from "./memory/storage.ts";
+import { currentOperationSignal } from "./operation-deadline.ts";
 import { memoryPath } from "./runtime-paths.ts";
 import { fetchPublicWebPage } from "./web-content.ts";
 import { hasPrivateQueryData, isPublicLookupUrl } from "./web-privacy.ts";
@@ -31,6 +32,15 @@ const budgetSchema = z.object({
 	day: z.string(),
 	attempts: z.number().int().nonnegative(),
 });
+const pageCacheSchema = z
+	.array(
+		z.object({
+			key: z.string(),
+			at: z.number(),
+			evidence: z.string().max(150000),
+		}),
+	)
+	.max(20);
 type Entry = z.infer<typeof entrySchema>;
 
 export interface WorldContextOptions {
@@ -51,6 +61,7 @@ export class WorldContextService {
 	private readonly searchProvider: typeof searchBrave;
 	private readonly now: () => number;
 	private tail: Promise<unknown> = Promise.resolve();
+	private readonly inFlight = new Map<string, Promise<string>>();
 
 	constructor(private readonly options: WorldContextOptions = {}) {
 		this.directory = options.directory ?? memoryPath("world-context");
@@ -78,62 +89,57 @@ export class WorldContextService {
 			return "Page reading is disabled. No page was opened.";
 		if (!isPublicLookupUrl(url))
 			return "Page reading was blocked because the URL may contain private data. Do not repeat the URL.";
-		return this.serialized(async () => {
+		const key = createHash("sha256")
+			.update(JSON.stringify([chatId, source, url]))
+			.digest("hex");
+		const path = join(this.directory, "pages.json");
+		const load = async () =>
+			(await readStore(path, pageCacheSchema, () => [])).filter(
+				(entry) => this.now() - entry.at < 5 * 60000,
+			);
+		return this.sharedLookup(key, async () => {
 			try {
-				const key = createHash("sha256")
-					.update(JSON.stringify([chatId, source, url]))
-					.digest("hex");
-				const path = join(this.directory, "pages.json");
-				const schema = z
-					.array(
-						z.object({
-							key: z.string(),
-							at: z.number(),
-							evidence: z.string().max(150000),
-						}),
-					)
-					.max(20);
-				const entries = (await readStore(path, schema, () => [])).filter(
-					(entry) => this.now() - entry.at < 5 * 60000,
-				);
-				const cached = entries.find((entry) => entry.key === key);
+				const cached = (await load()).find((entry) => entry.key === key);
 				if (cached)
 					return `Recent page snapshot reused; no new visit.\n${cached.evidence}`;
-				const budgetPath = join(this.directory, "read-budget.json");
-				const day = new Date(this.now()).toISOString().slice(0, 10);
-				const budget = await readStore(budgetPath, budgetSchema, () => ({
-					day,
-					attempts: 0,
-				}));
-				if (budget.day !== day) {
-					budget.day = day;
-					budget.attempts = 0;
-				}
 				const configured = Number(process.env.WEB_READ_DAILY_LIMIT ?? 60);
-				const limit =
-					Number.isFinite(configured) && configured >= 0
-						? Math.floor(configured)
-						: 60;
-				if (budget.attempts >= limit)
+				if (!(await this.reserveDaily("read-budget.json", configured)))
 					return "Daily page-reading limit reached. No new page was opened.";
-				budget.attempts++;
-				await writeStore(budgetPath, budget, budgetSchema, true);
+				currentOperationSignal()?.throwIfAborted();
 				const read =
 					this.options.read ??
 					(source === "shared-link" ? fetchPublicWebPage : readPublicPage);
-				const page = await read(url);
-				const evidence = JSON.stringify(page);
-				await writeStore(
-					path,
-					[{ key, at: this.now(), evidence }, ...entries].slice(0, 20),
-					schema,
-					true,
-				);
+				const evidence = JSON.stringify(await read(url));
+				await this.serialized(async () => {
+					const entries = (await load()).filter((entry) => entry.key !== key);
+					await writeStore(
+						path,
+						[{ key, at: this.now(), evidence }, ...entries].slice(0, 20),
+						pageCacheSchema,
+						true,
+					);
+				});
 				return evidence;
 			} catch {
+				currentOperationSignal()?.throwIfAborted();
 				return "Could not read this page. Do not claim it was opened or infer that JavaScript, a paywall or any specific cause is responsible.";
 			}
 		});
+	}
+
+	private async sharedLookup(
+		key: string,
+		work: () => Promise<string>,
+	): Promise<string> {
+		const existing = this.inFlight.get(key);
+		if (existing) return existing;
+		const lookup = work();
+		this.inFlight.set(key, lookup);
+		try {
+			return await lookup;
+		} finally {
+			this.inFlight.delete(key);
+		}
 	}
 
 	private async serialized<T>(work: () => Promise<T>): Promise<T> {
@@ -159,44 +165,56 @@ export class WorldContextService {
 		return cache;
 	}
 
+	private async reserveDaily(
+		file: string,
+		configured: number,
+	): Promise<boolean> {
+		const path = join(this.directory, file);
+		return this.serialized(async () => {
+			currentOperationSignal()?.throwIfAborted();
+			const day = new Date(this.now()).toISOString().slice(0, 10);
+			const saved = await readStore(path, budgetSchema, () => ({
+				day,
+				attempts: 0,
+			}));
+			const attempts = saved.day === day ? saved.attempts : 0;
+			const limit =
+				Number.isFinite(configured) && configured >= 0
+					? Math.floor(configured)
+					: 60;
+			if (attempts >= limit) return false;
+			// Count attempts before calling the provider, including failures.
+			currentOperationSignal()?.throwIfAborted();
+			await writeStore(
+				path,
+				{ day, attempts: attempts + 1 },
+				budgetSchema,
+				true,
+			);
+			return true;
+		});
+	}
+
 	private async request(request: WebSearchRequest) {
 		if (hasPrivateQueryData(request.query))
 			throw new Error("Search terms may contain private data");
-		const path = join(this.directory, "budget.json");
-		const day = new Date(this.now()).toISOString().slice(0, 10);
-		const budget = await readStore(path, budgetSchema, () => ({
-			day,
-			attempts: 0,
-		}));
-		if (budget.day !== day) {
-			budget.day = day;
-			budget.attempts = 0;
-		}
 		const configured =
 			this.options.dailyLimit?.() ??
 			Number(process.env.WEB_SEARCH_DAILY_LIMIT ?? 60);
-		const limit =
-			Number.isFinite(configured) && configured >= 0
-				? Math.floor(configured)
-				: 60;
-		if (budget.attempts >= limit)
+		if (!(await this.reserveDaily("budget.json", configured)))
 			throw new Error("Daily web search limit reached");
-		// Count attempts before calling: timeouts/restarts must not bypass the limit.
-		budget.attempts++;
-		await writeStore(path, budget, budgetSchema, true);
+		currentOperationSignal()?.throwIfAborted();
 		return this.searchProvider(request);
 	}
 
 	/** Group research shares the global search budget and returns typed evidence. */
 	async researchNews(query: string) {
 		if (!this.isEnabled()) return [];
-		return this.serialized(() =>
-			this.request({
-				query: query.trim().slice(0, 400),
-				news: true,
-				freshness: "pd",
-			}),
-		);
+		return this.request({
+			query: query.trim().slice(0, 400),
+			news: true,
+			freshness: "pd",
+		});
 	}
 
 	async refreshHeadlines(): Promise<void> {
@@ -208,52 +226,52 @@ export class WorldContextService {
 			)
 		)
 			return;
-		await this.serialized(async () => {
-			try {
-				const cache = await this.load("headlines.json");
-				// Once per 24h, including failed attempts. Shared by all chats and survives restarts.
+		try {
+			const file = "headlines.json";
+			const path = join(this.directory, file);
+			const attempted = await this.serialized(async () => {
+				currentOperationSignal()?.throwIfAborted();
+				const cache = await this.load(file);
+				// The attempt is saved before network work, including failed refreshes.
 				if (cache.lastAttemptAt && this.now() - cache.lastAttemptAt < 24 * HOUR)
-					return;
+					return false;
 				cache.lastAttemptAt = this.now();
-				await writeStore(
-					join(this.directory, "headlines.json"),
-					cache,
-					cacheSchema,
-					true,
-				);
-				const query = (
-					this.options.newsQuery?.() ??
-					process.env.NEWS_CONTEXT_QUERY ??
-					"noticias actualidad República Dominicana mundo"
-				)
-					.trim()
-					.slice(0, 400);
-				const sources = await this.request({
-					query,
-					news: true,
-					freshness: "pd",
-				});
-				if (!sources.length) return;
+				await writeStore(path, cache, cacheSchema, true);
+				return true;
+			});
+			if (!attempted) return;
+			const query = (
+				this.options.newsQuery?.() ??
+				process.env.NEWS_CONTEXT_QUERY ??
+				"noticias actualidad República Dominicana mundo"
+			)
+				.trim()
+				.slice(0, 400);
+			const sources = await this.request({
+				query,
+				news: true,
+				freshness: "pd",
+			});
+			if (!sources.length) return;
+			await this.serialized(async () => {
+				const cache = await this.load(file);
+				const fetchedAt = this.now();
 				cache.entries = [
 					{
 						query,
 						sources,
-						fetchedAt: this.now(),
-						expiresAt: this.now() + WORLD_CONTEXT_TTL_MS,
+						fetchedAt,
+						expiresAt: fetchedAt + WORLD_CONTEXT_TTL_MS,
 					},
 				];
-				await writeStore(
-					join(this.directory, "headlines.json"),
-					cache,
-					cacheSchema,
-					true,
-				);
-			} catch {
-				log.warn(
-					"[web-context] Could not refresh headlines; conversation continues without new headlines.",
-				);
-			}
-		});
+				await writeStore(path, cache, cacheSchema, true);
+			});
+		} catch {
+			currentOperationSignal()?.throwIfAborted();
+			log.warn(
+				"[web-context] Could not refresh headlines; conversation continues without new headlines.",
+			);
+		}
 	}
 
 	async context(chatId: number): Promise<string> {
@@ -288,11 +306,16 @@ export class WorldContextService {
 			return "Web search is disabled. No search was performed.";
 		if (hasPrivateQueryData(request.query))
 			return "Web search was blocked because the query may contain private data. Do not repeat the query.";
-		return this.serialized(async () => {
+		const file = `chats/${chatId}.json`;
+		const query = request.query.trim().slice(0, 400);
+		const key = JSON.stringify([
+			chatId,
+			query.toLocaleLowerCase(),
+			request.freshness,
+		]);
+		return this.sharedLookup(key, async () => {
 			try {
-				const file = `chats/${chatId}.json`;
-				const cache = await this.load(file);
-				const query = request.query.trim().slice(0, 400);
+				const cache = await this.serialized(() => this.load(file));
 				const hit = cache.entries.find(
 					(entry) =>
 						entry.query.toLocaleLowerCase() === query.toLocaleLowerCase() &&
@@ -314,20 +337,23 @@ export class WorldContextService {
 					fetchedAt: this.now(),
 					expiresAt: this.now() + WORLD_CONTEXT_TTL_MS,
 				};
-				cache.entries = [
-					entry,
-					...cache.entries.filter(
-						(old) =>
-							old.query.toLocaleLowerCase() !== query.toLocaleLowerCase(),
-					),
-				].slice(0, 5);
 				try {
-					await writeStore(
-						join(this.directory, file),
-						cache,
-						cacheSchema,
-						true,
-					);
+					await this.serialized(async () => {
+						const latest = await this.load(file);
+						latest.entries = [
+							entry,
+							...latest.entries.filter(
+								(old) =>
+									old.query.toLocaleLowerCase() !== query.toLocaleLowerCase(),
+							),
+						].slice(0, 5);
+						await writeStore(
+							join(this.directory, file),
+							latest,
+							cacheSchema,
+							true,
+						);
+					});
 				} catch {
 					log.warn(
 						"[web-context] Search succeeded but temporary context could not be saved.",
@@ -335,6 +361,7 @@ export class WorldContextService {
 				}
 				return this.format(entry);
 			} catch (error) {
+				currentOperationSignal()?.throwIfAborted();
 				log.error("[web-context] Search failed:", error);
 				return "Web search could not be completed (service unavailable or daily limit reached). Say you could not verify it; do not invent results or claim to have read sources.";
 			}

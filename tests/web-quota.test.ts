@@ -34,7 +34,7 @@ test("concurrent reservations and restart cannot exceed the rolling quota", asyn
 	now += 2 * 86400000;
 	await reserveWebQuota("brave", "test-key", options);
 });
-test("corrupt state and an interrupted process lock fail closed", async () => {
+test("an orphaned legacy lock does not strand previously recorded usage", async () => {
 	const directory = await fixture();
 	const key = "other-key";
 	const path = join(
@@ -46,7 +46,13 @@ test("corrupt state and an interrupted process lock fail closed", async () => {
 	expect(await readFile(path, "utf8")).toBe("damaged");
 	await rm(path);
 	await writeFile(`${path}.lock`, "");
-	await expect(reserveWebQuota("brave", key, { directory })).rejects.toThrow();
+	const now = Date.parse("2026-10-24T12:00Z");
+	await writeFile(path, JSON.stringify([{ at: now, count: 1 }]));
+	const options = { directory, limit: 2, now: () => now };
+	await reserveWebQuota("brave", key, options);
+	await expect(reserveWebQuota("brave", key, options)).rejects.toThrow(
+		"allowance exhausted",
+	);
 });
 test("provider resources have independent budgets for the same account key", async () => {
 	const directory = await fixture();
@@ -56,4 +62,26 @@ test("provider resources have independent budgets for the same account key", asy
 	await expect(
 		reserveWebQuota("browserbase-fetch", "key", options),
 	).rejects.toThrow();
+});
+
+test("multiple processes reserve from the same rolling ledger", async () => {
+	const directory = await fixture();
+	const modulePath = new URL("../src/web-quota.ts", import.meta.url).pathname;
+	const script = `
+		const { reserveWebQuota } = await import(${JSON.stringify(modulePath)});
+		try {
+			await reserveWebQuota("brave", "shared-quota", {
+				directory: ${JSON.stringify(directory)}, limit: 2,
+			});
+		} catch (error) {
+			process.exit(error.message.includes("allowance exhausted") ? 2 : 3);
+		}
+	`;
+	const results = await Promise.all(
+		Array.from(
+			{ length: 4 },
+			() => Bun.spawn([process.execPath, "-e", script]).exited,
+		),
+	);
+	expect(results.sort()).toEqual([0, 0, 2, 2]);
 });
