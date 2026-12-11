@@ -1,7 +1,9 @@
 import { run, sequentialize } from "@grammyjs/runner";
 import { type Bot, Context } from "grammy";
+import { isBotOff, isSleepingHour } from "./bot-state.ts";
 import { ChatUpdateQueue } from "./chat-update-queue.ts";
 import { loadConfig } from "./config.ts";
+import { detectMentionType } from "./handlers/routing.ts";
 import { log } from "./logger.ts";
 import {
 	currentOperationSignal,
@@ -10,7 +12,19 @@ import {
 	withDeadline,
 } from "./operation-deadline.ts";
 import { type RuntimeHealth, UPDATE_CONCURRENCY } from "./runtime-health.ts";
-import { timeoutReply } from "./telegram-delivery.ts";
+import { sendTimeoutNotice } from "./telegram-delivery.ts";
+
+function canSendTimeoutNotice(ctx: Context): boolean {
+	if (!ctx.message || isBotOff()) return false;
+	if (ctx.chat?.type === "private")
+		return ctx.from?.id === Number(process.env.OWNER_USER_ID);
+	return (
+		(ctx.chat?.type === "group" || ctx.chat?.type === "supergroup") &&
+		ctx.chat.id === Number(process.env.ALLOWED_GROUP_ID) &&
+		!isSleepingHour() &&
+		detectMentionType(ctx, ctx.me.id) !== "none"
+	);
+}
 
 export function registerUpdateProcessing(
 	bot: Bot<Context>,
@@ -56,9 +70,11 @@ export function registerUpdateProcessing(
 				await next();
 			});
 		} catch (error) {
+			if (health.isStopping()) return;
 			if (!isTimeoutError(error)) throw error;
 			log.warn("[turn] Provider or update deadline exceeded");
-			if (ctx.chat) await ctx.reply(timeoutReply(loadConfig().language));
+			if (canSendTimeoutNotice(ctx))
+				await sendTimeoutNotice(ctx, loadConfig().language);
 		} finally {
 			health.completed(id);
 		}
@@ -97,7 +113,6 @@ export function startBotRunner(bot: Bot<Context>, health: RuntimeHealth) {
 	// runner 2.0.3 stops fetching before every middleware promise has settled.
 	return {
 		...runner,
-		size: () => queue.size(),
 		stop: async () => {
 			await runner.stop();
 			while (queue.size() || intake.size) {

@@ -36,8 +36,9 @@ export function truncateText(text: string, maxChars: number): string {
 export async function atomicWriteFile(
 	filePath: string,
 	data: string,
+	options: { coordinateWithBackup?: boolean } = {},
 ): Promise<void> {
-	return withPersistenceLock(async () => {
+	const write = async () => {
 		const dir = dirname(filePath);
 		if (!existsSync(dir)) await mkdir(dir, { recursive: true });
 		const tmpPath = `${filePath}.${randomUUID()}.tmp`;
@@ -55,7 +56,10 @@ export async function atomicWriteFile(
 				if (!isFileNotFound(error)) throw error;
 			});
 		}
-	});
+	};
+	return options.coordinateWithBackup === false
+		? write()
+		: withPersistenceLock(write);
 }
 
 /**
