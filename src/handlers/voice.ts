@@ -14,47 +14,62 @@ import { log } from "../logger.ts";
 import { downloadAndTranscribe } from "../media-handlers.ts";
 import { isTimeoutError } from "../operation-deadline.ts";
 import { audioFailureReply } from "../telegram-delivery.ts";
-import type { MentionType } from "../types.ts";
 import { safeMediaExtension } from "../utils.ts";
 import {
 	buildPassiveVoiceContent,
 	buildReplyAwareTextContent,
 	buildUntranscribedVoiceContent,
 	buildVoiceContent,
-	classifyGroupTurn,
 	getTelegramReplyContext,
 	isUsableTranscription,
-	resolveMediaMention,
+	type MediaRoute,
+	resolveMediaRoute,
+	sanitizeBracketText,
 	shouldTranscribePassiveGroupVoice,
 	truncatePassiveVoiceTranscript,
 } from "./routing.ts";
 
 const showTranscription = process.env.SHOW_TRANSCRIPTION === "true";
 
-async function routeGroupTranscribedVoice(
+function withMediaCaption(ctx: Context, content: string): string {
+	const caption = ctx.message?.caption;
+	return caption
+		? `${content}\nCaption: ${JSON.stringify(sanitizeBracketText(caption))}`
+		: content;
+}
+
+async function routeTranscribedVoice(
 	ctx: Context,
 	transcription: string,
 	userName: string,
-	initialMentionType: MentionType,
+	initial: MediaRoute,
 ): Promise<void> {
 	const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
-	const content = buildVoiceContent(userName, transcription);
-	if (initialMentionType !== "none") {
-		await processConversation(
-			ctx,
-			buildReplyAwareTextContent(content, replyContext),
-			userName,
-			{
-				mentionType: initialMentionType,
-				botOff: isBotOff(),
-				isSleepingHour: isSleepingHour(),
-				isVoiceMessage: true,
-				directUserText: transcription,
-			},
-		);
+	const content = buildReplyAwareTextContent(
+		withMediaCaption(ctx, buildVoiceContent(userName, transcription)),
+		replyContext,
+	);
+	const group = isGroupChat(ctx);
+	const options = {
+		botOff: isBotOff(),
+		isSleepingHour: isSleepingHour(),
+		isVoiceMessage: true,
+		directUserText: [transcription, ctx.message?.caption]
+			.filter(Boolean)
+			.join("\n"),
+	};
+	if (
+		!group ||
+		initial.mentionType !== "none" ||
+		initial.groupQuestion ||
+		initial.groupContinuation
+	) {
+		await processConversation(ctx, content, userName, {
+			...initial,
+			...options,
+		});
 		return;
 	}
-
 	if (!isUsableTranscription(transcription)) {
 		await observeConversationTurn(
 			ctx,
@@ -63,66 +78,42 @@ async function routeGroupTranscribedVoice(
 		);
 		return;
 	}
-
-	const decision = await classifyGroupTurn(ctx, transcription, userName);
-	if (decision?.addressing === "direct" && decision.action === "respond") {
-		await processConversation(
-			ctx,
-			buildReplyAwareTextContent(content, replyContext),
-			userName,
-			{
-				mentionType: "name",
-				botOff: isBotOff(),
-				isSleepingHour: isSleepingHour(),
-				isVoiceMessage: true,
-				directUserText: transcription,
-			},
-		);
+	const route = await resolveMediaRoute(ctx, transcription, userName);
+	if (route.mentionType !== "none" || route.groupQuestion) {
+		await processConversation(ctx, content, userName, { ...route, ...options });
 		return;
 	}
-
-	const passiveContent = buildReplyAwareTextContent(
-		buildPassiveVoiceContent(userName, transcription),
+	const passive = buildReplyAwareTextContent(
+		withMediaCaption(ctx, buildPassiveVoiceContent(userName, transcription)),
 		replyContext,
 	);
 	await observeConversationTurn(
 		ctx,
-		passiveContent,
+		passive,
 		userName,
 		truncatePassiveVoiceTranscript(transcription),
 	);
-	if (replyContext && !replyContext.isBot) return;
-	if (decision?.addressing !== "continuation" || decision.action !== "respond")
-		return;
-
-	await processConversation(ctx, passiveContent, userName, {
-		mentionType: "none",
-		botOff: isBotOff(),
-		isSleepingHour: isSleepingHour(),
-		isVoiceMessage: true,
-		directUserText: transcription,
-		skipHistoricalContext: true,
-		userTurnAlreadyRecorded: true,
-		groupContinuation: true,
-	});
+	if (route.groupContinuation)
+		await processConversation(ctx, passive, userName, {
+			...route,
+			...options,
+			userTurnAlreadyRecorded: true,
+		});
 }
 
 export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 	// Voice messages
 	bot.on("message:voice", async (ctx) => {
 		const userName = getUserDisplayName(ctx);
-		const mentionType = await resolveMediaMention(
-			ctx,
-			ctx.message.caption,
-			userName,
-		);
+		const route = await resolveMediaRoute(ctx, ctx.message.caption, userName);
 		const isGroup = isGroupChat(ctx);
 		const duration = ctx.message.voice.duration;
-		if (
-			isGroup &&
-			mentionType === "none" &&
-			!shouldTranscribePassiveGroupVoice(duration)
-		) {
+		const addressed =
+			!isGroup ||
+			route.mentionType !== "none" ||
+			!!route.groupContinuation ||
+			!!route.groupQuestion;
+		if (!addressed && !shouldTranscribePassiveGroupVoice(duration)) {
 			await observeConversationTurn(
 				ctx,
 				buildUntranscribedVoiceContent(userName, duration),
@@ -130,16 +121,16 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 			);
 			return;
 		}
+		let transcription: string;
 		try {
 			// Receipt feedback while downloading + transcribing — but only when
 			// the bot was addressed; passive group listening must stay invisible.
-			const willLikelyRespond = !isGroup || mentionType !== "none";
 			const transcribe = () =>
 				downloadAndTranscribe(ctx, botToken, "audio/ogg", "ogg", "voice");
-			const transcription = willLikelyRespond
+			transcription = addressed
 				? await withChatAction(ctx, "typing", transcribe)
 				: await transcribe();
-			if (showTranscription && (!isGroup || mentionType !== "none")) {
+			if (showTranscription && addressed) {
 				await ctx
 					.reply(`📝 ${transcription}`, {
 						reply_to_message_id: ctx.message?.message_id,
@@ -148,46 +139,30 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 						log.error("[voice] Failed to show transcription:", err),
 					);
 			}
-			if (isGroup) {
-				await routeGroupTranscribedVoice(
-					ctx,
-					transcription,
-					userName,
-					mentionType,
-				);
-				return;
-			}
-
-			const content = buildVoiceContent(userName, transcription);
-			await processConversation(ctx, content, userName, {
-				mentionType,
-				botOff: isBotOff(),
-				isSleepingHour: isSleepingHour(),
-				isVoiceMessage: true,
-				directUserText: transcription,
-			});
 		} catch (error) {
-			if (isTimeoutError(error) && (!isGroup || mentionType !== "none"))
-				throw error;
+			if (isTimeoutError(error) && addressed) throw error;
 			log.error("[voice handler] Error:", error);
-			if (!isGroup || mentionType !== "none")
+			if (addressed)
 				await ctx
 					.reply(audioFailureReply(loadConfig().language), {
 						reply_to_message_id: ctx.message?.message_id,
 					})
 					.catch(() => {});
+			return;
 		}
+		await routeTranscribedVoice(ctx, transcription, userName, route);
 	});
 
 	// Audio files
 	bot.on("message:audio", async (ctx) => {
 		const userName = getUserDisplayName(ctx);
-		const mentionType = await resolveMediaMention(
-			ctx,
-			ctx.message.caption,
-			userName,
-		);
-		if (isGroupChat(ctx) && mentionType === "none") {
+		const route = await resolveMediaRoute(ctx, ctx.message.caption, userName);
+		if (
+			isGroupChat(ctx) &&
+			route.mentionType === "none" &&
+			!route.groupContinuation &&
+			!route.groupQuestion
+		) {
 			await observeConversationTurn(
 				ctx,
 				`[Audio file from ${userName}]`,
@@ -195,6 +170,7 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 			);
 			return;
 		}
+		let transcription: string;
 		try {
 			const ext = safeMediaExtension(
 				ctx.message.audio.mime_type?.split("/")[1],
@@ -203,7 +179,7 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 			const mimeType = ctx.message.audio.mime_type ?? "audio/mp3";
 			// This path always leads to a reply — show receipt feedback while
 			// downloading + transcribing.
-			const transcription = await withChatAction(ctx, "typing", () =>
+			transcription = await withChatAction(ctx, "typing", () =>
 				downloadAndTranscribe(ctx, botToken, mimeType, ext, "audio"),
 			);
 			if (showTranscription) {
@@ -215,12 +191,6 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 						log.error("[audio] Failed to show transcription:", err),
 					);
 			}
-			const content = `[Audio from ${userName}]: ${transcription}`;
-			await processConversation(ctx, content, userName, {
-				mentionType,
-				botOff: isBotOff(),
-				isSleepingHour: isSleepingHour(),
-			});
 		} catch (error) {
 			if (isTimeoutError(error)) throw error;
 			log.error("[audio handler] Error:", error);
@@ -229,6 +199,16 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 					reply_to_message_id: ctx.message?.message_id,
 				})
 				.catch(() => {});
+			return;
 		}
+		const content = buildReplyAwareTextContent(
+			withMediaCaption(ctx, `[Audio from ${userName}]: ${transcription}`),
+			getTelegramReplyContext(ctx, ctx.me.id),
+		);
+		await processConversation(ctx, content, userName, {
+			...route,
+			botOff: isBotOff(),
+			isSleepingHour: isSleepingHour(),
+		});
 	});
 }

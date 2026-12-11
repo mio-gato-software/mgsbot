@@ -22,10 +22,12 @@ import {
 } from "../providers/types.ts";
 import type { MentionType } from "../types.ts";
 import {
-	classifyGroupTurn,
-	detectMentionType,
+	buildReplyAwareTextContent,
+	getTelegramReplyContext,
 	getTelegramUserName,
 	hasEditIntent,
+	type MediaRoute,
+	resolveMediaRoute,
 	sanitizeBracketText,
 } from "./routing.ts";
 
@@ -33,30 +35,19 @@ export async function handlePhoto(
 	ctx: Context,
 	botToken: string,
 	requestText = ctx.message?.caption,
-	knownMentionType?: MentionType,
+	knownRoute?: MentionType | MediaRoute,
 ): Promise<void> {
 	if (isSimpleAssistantMode) return;
 	const image = getMessageImage(ctx);
 	if (!image) return;
 	const userName = getUserDisplayName(ctx);
-	const telegram = knownMentionType ?? detectMentionType(ctx, ctx.me.id);
 	const group = isGroupChat(ctx);
-	const decision =
-		knownMentionType === undefined &&
-		telegram === "none" &&
-		group &&
-		requestText
-			? await classifyGroupTurn(ctx, requestText, userName, true)
-			: null;
-	const mentionType =
-		decision?.action === "respond" && decision.addressing === "direct"
-			? "name"
-			: telegram;
-	const groupContinuation =
-		mentionType === "none" &&
-		decision?.action === "respond" &&
-		decision.addressing === "continuation" &&
-		!ctx.message?.reply_to_message;
+	const route =
+		typeof knownRoute === "string"
+			? { mentionType: knownRoute }
+			: (knownRoute ??
+				(await resolveMediaRoute(ctx, requestText, userName, true)));
+	const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
 	const source =
 		image.messageId === ctx.message?.message_id
 			? ctx.message
@@ -64,12 +55,21 @@ export async function handlePhoto(
 	const imageName = sanitizeBracketText(
 		source?.from ? getTelegramUserName(source.from) : userName,
 	);
-	if (group && mentionType === "none" && !groupContinuation) {
+	if (
+		group &&
+		route.mentionType === "none" &&
+		!route.groupContinuation &&
+		!route.groupQuestion
+	) {
 		const caption = requestText;
 		const observedContent = caption
 			? `[Image from ${imageName}, caption: "${sanitizeBracketText(caption)}"]`
 			: `[Image from ${imageName}]`;
-		await observeConversationTurn(ctx, observedContent, userName);
+		await observeConversationTurn(
+			ctx,
+			buildReplyAwareTextContent(observedContent, replyContext),
+			userName,
+		);
 		return;
 	}
 	// Receipt feedback while the image downloads and gets pre-analyzed.
@@ -118,15 +118,19 @@ export async function handlePhoto(
 				content += `\n\n${sanitizeBracketText(userName)}'s message: "${safeCaption}"`;
 			receiving.stop();
 			responding = true;
-			await processConversation(ctx, content, userName, {
-				mentionType,
-				groupContinuation,
-				botOff: isBotOff(),
-				isSleepingHour: isSleepingHour(),
-				mediaAttachment,
-				imageDescription: description,
-				userImagePath: filePath,
-			});
+			await processConversation(
+				ctx,
+				buildReplyAwareTextContent(content, replyContext),
+				userName,
+				{
+					...route,
+					botOff: isBotOff(),
+					isSleepingHour: isSleepingHour(),
+					mediaAttachment,
+					imageDescription: description,
+					userImagePath: filePath,
+				},
+			);
 		} finally {
 			await cleanupFile(filePath);
 		}

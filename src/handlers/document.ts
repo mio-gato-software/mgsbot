@@ -25,7 +25,13 @@ import { isSimpleAssistantMode } from "../prompt/modes.ts";
 import type { MentionType } from "../types.ts";
 import { isDev } from "../utils.ts";
 import { handlePhoto } from "./photo.ts";
-import { resolveMediaMention, sanitizeBracketText } from "./routing.ts";
+import {
+	buildReplyAwareTextContent,
+	getTelegramReplyContext,
+	type MediaRoute,
+	resolveMediaRoute,
+	sanitizeBracketText,
+} from "./routing.ts";
 
 export interface TelegramDocument {
 	file_id: string;
@@ -100,6 +106,7 @@ export async function handleDocument(
 	options?: {
 		requestText?: string;
 		mentionType?: MentionType;
+		route?: MediaRoute;
 		documentSender?: string;
 		messageId?: number;
 	},
@@ -109,7 +116,7 @@ export async function handleDocument(
 			ctx,
 			botToken,
 			options?.requestText ?? ctx.message?.caption,
-			options?.mentionType,
+			options?.route ?? options?.mentionType,
 		);
 		return true;
 	}
@@ -120,9 +127,12 @@ export async function handleDocument(
 	const userName = getUserDisplayName(ctx);
 	const documentSender = options?.documentSender ?? userName;
 	const requestText = options?.requestText ?? ctx.message?.caption;
-	const mentionType =
-		options?.mentionType ??
-		(await resolveMediaMention(ctx, requestText, userName));
+	const route =
+		options?.route ??
+		(options?.mentionType !== undefined
+			? { mentionType: options.mentionType }
+			: await resolveMediaRoute(ctx, requestText, userName));
+	const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
 	const safeRequestText = requestText
 		? sanitizeBracketText(requestText)
 		: undefined;
@@ -135,13 +145,23 @@ export async function handleDocument(
 		safeRequestText,
 	);
 
-	if (isGroupChat(ctx) && mentionType === "none") {
-		await observeConversationTurn(ctx, marker, userName);
+	if (
+		isGroupChat(ctx) &&
+		route.mentionType === "none" &&
+		!route.groupContinuation &&
+		!route.groupQuestion
+	) {
+		await observeConversationTurn(
+			ctx,
+			buildReplyAwareTextContent(marker, replyContext),
+			userName,
+		);
 		return true;
 	}
 
 	const receiving = startChatAction(ctx, "typing");
 	let filePath: string | undefined;
+	let content: string;
 	try {
 		let attachmentContent: string;
 		if (kind === "pdf") {
@@ -168,16 +188,9 @@ export async function handleDocument(
 			attachmentContent = buildTextAttachmentContent(text);
 		}
 		const safeName = sanitizeBracketText(userName);
-		const content = safeRequestText
+		content = safeRequestText
 			? `${marker}\n\n${attachmentContent}\n\n${safeName}'s message: "${safeRequestText}"`
 			: `${marker}\n\n${attachmentContent}`;
-
-		receiving.stop();
-		await processConversation(ctx, content, userName, {
-			mentionType,
-			botOff: isBotOff(),
-			isSleepingHour: isSleepingHour(),
-		});
 	} catch (error) {
 		throwIfOperationCancelled(error);
 		if (isTimeoutError(error)) throw error;
@@ -196,10 +209,21 @@ export async function handleDocument(
 					: "No pude leer ese archivo de texto. Envía un .txt UTF-8 o UTF-16 válido de no más de 1 MB.";
 		await ctx.reply(errorMessage).catch(() => {});
 		if (isDev()) log.debug("[document handler] Attachment processing failed");
+		return true;
 	} finally {
 		receiving.stop();
 		if (filePath) await cleanupFile(filePath);
 	}
+	await processConversation(
+		ctx,
+		buildReplyAwareTextContent(content, replyContext),
+		userName,
+		{
+			...route,
+			botOff: isBotOff(),
+			isSleepingHour: isSleepingHour(),
+		},
+	);
 	return true;
 }
 
