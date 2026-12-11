@@ -16,6 +16,7 @@ import {
 	reviewCreativeNovelty,
 } from "./behavior-novelty.ts";
 import { dateSchema } from "./calendar.ts";
+import { parseModelJson } from "./model-json.ts";
 import type { BehaviorEvent, ConditionalBehavior } from "./schema.ts";
 
 const eventSchema = z.strictObject({
@@ -119,7 +120,7 @@ Return ONLY JSON {"outcome":"matched|not_matched|unknown|blocked","reason":"brie
 				reasoning: true,
 			});
 			try {
-				const result = evaluationSchema.parse(JSON.parse(output));
+				const result = evaluationSchema.parse(parseModelJson(output));
 				return { ...result, events: resolveEvents(result.events) };
 			} catch (error) {
 				if (attempt > 0) throw error;
@@ -178,7 +179,7 @@ This is a single citation repair for the rejected events supplied below. Search 
 				),
 		);
 		const repaired = resolveEvents(
-			evaluationSchema.parse(JSON.parse(recovery)).events,
+			evaluationSchema.parse(parseModelJson(recovery)).events,
 		);
 		if (
 			repaired.some(
@@ -231,7 +232,7 @@ This is a single citation repair for the rejected events supplied below. Search 
 		);
 		const { supportedKeys } = z
 			.strictObject({ supportedKeys: z.array(z.string()).max(3) })
-			.parse(JSON.parse(response));
+			.parse(parseModelJson(response));
 		if (supportedKeys.some((key) => !events.some((event) => event.key === key)))
 			throw new Error("Evidence review returned an unknown event key");
 		return new Set(supportedKeys);
@@ -284,7 +285,7 @@ export async function renderBehavior(
 							scene: z.string().trim().max(300),
 							imagePrompt: z.string().trim().min(1).max(4000).nullable(),
 						})
-						.parse(JSON.parse(output));
+						.parse(parseModelJson(output));
 					if (
 						(behavior.output === "image") !== (result.imagePrompt !== null) ||
 						(behavior.output === "image" && !result.scene)

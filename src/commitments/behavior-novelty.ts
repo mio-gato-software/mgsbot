@@ -2,6 +2,7 @@ import { z } from "zod";
 import { generateBackgroundResponse } from "../ai/core.ts";
 import { classifyCreativeNovelty } from "../ai/typed-classifier.ts";
 import { withDeadline } from "../operation-deadline.ts";
+import { parseModelJson } from "./model-json.ts";
 
 export interface CreativeHistory {
 	text: string;
@@ -41,6 +42,6 @@ export async function reviewCreativeNovelty(
 		);
 		return z
 			.strictObject({ distinct: z.boolean(), reason: z.string().max(600) })
-			.parse(JSON.parse(output));
+			.parse(parseModelJson(output));
 	});
 }

@@ -207,6 +207,7 @@ export function registerHandlers(bot: Bot): void {
 		// YouTube analysis disabled in simple assistant mode
 		if (
 			commitmentsEnabled() &&
+			!ctx.message.forward_origin &&
 			(!isGroupChat(ctx) || mentionType !== "none") &&
 			(extractYouTubeUrl(ctx) !== null || extractPublicWebUrl(ctx) !== null) &&
 			(await isDeferredWebRequest(text))
