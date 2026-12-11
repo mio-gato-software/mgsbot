@@ -1,5 +1,6 @@
 import { log } from "../logger.ts";
 import { resolveTtsProviderName } from "../provider-options.ts";
+import { withRateLimitRetry } from "../utils.ts";
 import { CartesiaTtsProvider } from "./cartesia.ts";
 import { ElevenLabsTtsProvider } from "./elevenlabs.ts";
 import { FalTtsProvider } from "./fal.ts";
@@ -51,5 +52,5 @@ export function getTtsProviderName(): string | null {
 export async function textToSpeech(text: string): Promise<string> {
 	const provider = createTtsProvider();
 	if (!provider) throw new Error("No TTS provider configured");
-	return provider.synthesize(text);
+	return withRateLimitRetry(() => provider.synthesize(text));
 }

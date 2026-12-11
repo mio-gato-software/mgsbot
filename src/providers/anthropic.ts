@@ -1,5 +1,5 @@
 import { log } from "../logger.ts";
-import { requestSignal } from "../operation-deadline.ts";
+import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import { withRetry } from "../utils.ts";
@@ -13,7 +13,7 @@ interface AnthropicMessage {
 interface AnthropicResponse {
 	content: Array<{
 		type: string;
-		text: string;
+		text?: string;
 	}>;
 	usage?: {
 		input_tokens: number;
@@ -42,10 +42,25 @@ export class AnthropicChatProvider implements ChatProvider {
 		systemPrompt: string,
 		messages: ChatMessage[],
 	): Promise<string> {
-		const anthropicMessages: AnthropicMessage[] = messages.map((msg) => ({
-			role: msg.role,
-			content: msg.content,
-		}));
+		const anthropicMessages: AnthropicMessage[] = [];
+		for (const message of messages) {
+			if (!message.content.trim()) continue;
+			const previous = anthropicMessages.at(-1);
+			if (previous?.role === message.role) {
+				previous.content += `\n\n${message.content}`;
+			} else {
+				anthropicMessages.push({
+					role: message.role,
+					content: message.content,
+				});
+			}
+		}
+		if (anthropicMessages[0]?.role === "assistant")
+			anthropicMessages.unshift({
+				role: "user",
+				content:
+					"The following assistant message is prior conversation context.",
+			});
 
 		log.debug(
 			"[AnthropicChatProvider] Calling model",
@@ -69,7 +84,7 @@ export class AnthropicChatProvider implements ChatProvider {
 					system: systemPrompt,
 					messages: anthropicMessages,
 				}),
-				signal: requestSignal(30_000),
+				signal: requestSignal(CHAT_TIMEOUT_MS),
 			});
 			if (!response.ok) {
 				await response.body?.cancel().catch(() => {});
@@ -84,8 +99,12 @@ export class AnthropicChatProvider implements ChatProvider {
 			);
 		}
 
-		const text = data.content?.[0]?.text ?? "";
-
-		return text;
+		return (
+			data.content
+				?.filter((block) => block.type === "text")
+				.map((block) => block.text ?? "")
+				.filter(Boolean)
+				.join("\n") ?? ""
+		);
 	}
 }

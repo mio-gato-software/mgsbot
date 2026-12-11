@@ -1,5 +1,7 @@
 import { log } from "../logger.ts";
+import { throwIfOperationCancelled } from "../operation-deadline.ts";
 import { resolveSttProviderOrder } from "../provider-options.ts";
+import { withRateLimitRetry } from "../utils.ts";
 import { FalSttProvider } from "./fal.ts";
 import { GeminiSttProvider } from "./gemini.ts";
 import { LemonFoxSttProvider } from "./lemonfox.ts";
@@ -64,8 +66,12 @@ export async function transcribeAudio(
 		return "[transcription failed]";
 	}
 	try {
-		return await provider.transcribe(filePath, mimeType);
+		const transcribe = () => provider.transcribe(filePath, mimeType);
+		return await (provider.name === "gemini"
+			? transcribe()
+			: withRateLimitRetry(transcribe));
 	} catch (error) {
+		throwIfOperationCancelled(error);
 		log.error(`[stt:${provider.name}] Error:`, error);
 		return "[transcription failed]";
 	}

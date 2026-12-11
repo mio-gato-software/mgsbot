@@ -11,3 +11,9 @@ export function userImageEditPrompt(instruction: string): string {
 
 export const noImageText =
 	"Do NOT render any text, clocks, timestamps, or time indicators in the image.";
+
+export function imageTextInstruction(allowText?: boolean): string {
+	return allowText
+		? "Render the requested text and numeric data accurately and legibly."
+		: noImageText;
+}

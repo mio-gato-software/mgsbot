@@ -222,7 +222,9 @@ export function resolveLegacyClassifierModel(
 ): string {
 	const explicit = envString(env, "CLASSIFIER_MODEL");
 	if (explicit) return explicit;
-	return resolveLegacyClassifierProvider(env) === "openai"
+	const provider = resolveLegacyClassifierProvider(env);
+	if (provider === "fal") return "openai/gpt-6-luna";
+	return provider === "openai"
 		? DEFAULT_OPENAI_CLASSIFIER_MODEL
 		: DEFAULT_GEMINI_CLASSIFIER_MODEL;
 }

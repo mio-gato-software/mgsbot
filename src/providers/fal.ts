@@ -1,5 +1,5 @@
 import { log } from "../logger.ts";
-import { requestSignal } from "../operation-deadline.ts";
+import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import { ResearchFailure } from "../research-failure.ts";
@@ -28,6 +28,7 @@ export class FalChatProvider implements ChatProvider {
 		model?: string,
 		requiredFor = "CHAT_PROVIDER=fal",
 		private readonly reasoning = true,
+		private readonly timeoutMs = CHAT_TIMEOUT_MS,
 	) {
 		const apiKey = process.env.FAL_API_KEY;
 		if (!apiKey) {
@@ -79,7 +80,7 @@ export class FalChatProvider implements ChatProvider {
 					temperature: 0.7,
 					reasoning: this.reasoning,
 				}),
-				signal: requestSignal(60_000),
+				signal: requestSignal(this.timeoutMs),
 			});
 			if (!response.ok) {
 				await response.body?.cancel().catch(() => {});
@@ -125,7 +126,7 @@ export class FalOpenRouterChatProvider extends FalChatProvider {
 
 	constructor(model?: string) {
 		super(
-			model ?? process.env.OPENROUTER_MODEL,
+			model ?? resolveChatModel("openrouter"),
 			"CHAT_PROVIDER=openrouter and OPENROUTER_TRANSPORT=fal",
 		);
 	}

@@ -1,5 +1,6 @@
 import { log } from "../logger.ts";
 import { resolveImageProviderName } from "../provider-options.ts";
+import { withRateLimitRetry } from "../utils.ts";
 import { FalImageProvider } from "./fal.ts";
 import { GeminiImageProvider } from "./gemini.ts";
 import { OpenAIImageProvider } from "./openai.ts";
@@ -39,16 +40,17 @@ export async function generateImage(
 	referenceImagePath?: string,
 	options?: ImageGenerationOptions,
 ): Promise<Buffer> {
-	return createImageProvider().generateImage(
-		prompt,
-		referenceImagePath,
-		options,
-	);
+	const provider = createImageProvider();
+	const generate = () =>
+		provider.generateImage(prompt, referenceImagePath, options);
+	return provider.name === "fal" ? generate() : withRateLimitRetry(generate);
 }
 
 export async function editImage(
 	prompt: string,
 	imagePath: string,
 ): Promise<Buffer> {
-	return createImageProvider().editImage(prompt, imagePath);
+	const provider = createImageProvider();
+	const edit = () => provider.editImage(prompt, imagePath);
+	return provider.name === "fal" ? edit() : withRateLimitRetry(edit);
 }

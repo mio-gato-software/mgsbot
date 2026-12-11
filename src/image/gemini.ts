@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import { createUserContent, type GoogleGenAI } from "@google/genai";
 import { createGoogleClient } from "../ai/google-client.ts";
 import {
@@ -8,16 +7,16 @@ import {
 import { log } from "../logger.ts";
 import {
 	characterReferencePrompt,
+	imageTextInstruction,
 	noImageText,
 	userImageEditPrompt,
 } from "./prompts.ts";
+import { readImageReference } from "./reference.ts";
 import {
 	type ImageGenerationOptions,
 	type ImageProvider,
 	reportAspectRatio,
 } from "./types.ts";
-
-const hasGoogleApiKey = !!process.env.GOOGLE_API_KEY;
 
 let _ai: GoogleGenAI | null = null;
 function getAI(): GoogleGenAI {
@@ -25,11 +24,21 @@ function getAI(): GoogleGenAI {
 	return _ai;
 }
 
+async function inlineReference(path: string) {
+	const image = await readImageReference(path);
+	return {
+		inlineData: {
+			mimeType: image.type,
+			data: Buffer.from(await image.arrayBuffer()).toString("base64"),
+		},
+	};
+}
+
 export class GeminiImageProvider implements ImageProvider {
 	readonly name = "gemini";
 
 	isAvailable(): boolean {
-		return hasGoogleApiKey;
+		return Boolean(process.env.GOOGLE_API_KEY);
 	}
 
 	async generateImage(
@@ -37,7 +46,7 @@ export class GeminiImageProvider implements ImageProvider {
 		referenceImagePath?: string,
 		options?: ImageGenerationOptions,
 	): Promise<Buffer> {
-		if (!hasGoogleApiKey) {
+		if (!this.isAvailable()) {
 			throw new Error("GOOGLE_API_KEY is required for Gemini image generation");
 		}
 
@@ -45,20 +54,12 @@ export class GeminiImageProvider implements ImageProvider {
 		// the prompt alone instead of crashing on the missing path.
 		const parts: Parameters<typeof createUserContent>[0] = [];
 		if (referenceImagePath) {
-			const ext = referenceImagePath.split(".").pop() ?? "jpg";
-			const mimeType = ext === "png" ? "image/png" : "image/jpeg";
-			const base64Data = fs.readFileSync(referenceImagePath, {
-				encoding: "base64",
+			parts.push(await inlineReference(referenceImagePath), {
+				text: `${characterReferencePrompt(prompt)} ${imageTextInstruction(options?.allowText)}`,
 			});
-			parts.push(
-				{ inlineData: { mimeType, data: base64Data } },
-				{
-					text: `${characterReferencePrompt(prompt)} ${noImageText}`,
-				},
-			);
 		} else {
 			parts.push({
-				text: `Generate an image of: ${prompt}. ${options?.allowText ? "Render the requested text and numeric data accurately and legibly." : noImageText}`,
+				text: `Generate an image of: ${prompt}. ${imageTextInstruction(options?.allowText)}`,
 			});
 		}
 
@@ -91,18 +92,14 @@ export class GeminiImageProvider implements ImageProvider {
 	}
 
 	async editImage(prompt: string, imagePath: string): Promise<Buffer> {
-		if (!hasGoogleApiKey) {
+		if (!this.isAvailable()) {
 			throw new Error("GOOGLE_API_KEY is required for Gemini image editing");
 		}
-
-		const ext = imagePath.split(".").pop() ?? "jpg";
-		const mimeType = ext === "png" ? "image/png" : "image/jpeg";
-		const base64Data = fs.readFileSync(imagePath, { encoding: "base64" });
 
 		const response = await getAI().models.generateContentStream({
 			model: resolveGeminiImageModel(),
 			contents: createUserContent([
-				{ inlineData: { mimeType, data: base64Data } },
+				await inlineReference(imagePath),
 				{
 					text: `${userImageEditPrompt(prompt)} ${noImageText}`,
 				},

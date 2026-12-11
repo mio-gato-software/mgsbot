@@ -38,7 +38,6 @@ export class FalTtsProvider implements TtsProvider {
 					text,
 					voice: this.voice,
 					stability: 0.5,
-					language_code: "en",
 				}),
 				signal: requestSignal(90_000),
 			},

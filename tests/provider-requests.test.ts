@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { GeminiImageProvider } from "../src/image/gemini.ts";
 import { AlibabaChatProvider } from "../src/providers/alibaba.ts";
 import { AnthropicChatProvider } from "../src/providers/anthropic.ts";
 import { AzureChatProvider } from "../src/providers/azure.ts";
@@ -251,6 +252,37 @@ test("DeepSeek sends thinking options through the actual SDK transport", async (
 	expect(
 		await new DeepSeekChatProvider().generateResponse("System", history),
 	).toBe("");
+});
+
+test("Anthropic keeps leading assistant context and returns every text block", async () => {
+	intercept({
+		content: [
+			{ type: "thinking", thinking: "Internal analysis" },
+			{ type: "text", text: "First paragraph." },
+			{ type: "text", text: "Second paragraph." },
+		],
+	});
+	const reply = await new AnthropicChatProvider().generateResponse("System", [
+		{ role: "assistant", content: "Earlier answer" },
+		{ role: "user", content: "Could you expand?" },
+		{ role: "user", content: "Use two paragraphs." },
+	]);
+	expect(reply).toBe("First paragraph.\nSecond paragraph.");
+	expect(await calls[0]?.json()).toMatchObject({
+		messages: [
+			{ role: "user", content: expect.any(String) },
+			{ role: "assistant", content: "Earlier answer" },
+			{ role: "user", content: "Could you expand?\n\nUse two paragraphs." },
+		],
+	});
+});
+
+test("Gemini image availability follows keys loaded after module import", () => {
+	const provider = new GeminiImageProvider();
+	delete process.env.GOOGLE_API_KEY;
+	expect(provider.isAvailable()).toBe(false);
+	process.env.GOOGLE_API_KEY = "test-google";
+	expect(provider.isAvailable()).toBe(true);
 });
 
 test("OpenAI Responses includes images only on user turns and preserves history", async () => {
