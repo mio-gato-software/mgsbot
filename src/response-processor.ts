@@ -259,10 +259,6 @@ export async function sendResponse(
 					if (receipt) fresh.lastSelfie = receipt;
 					if (consumeWeekly) fresh.lastImageDate = getWeekStart();
 					if (consumeRequest) fresh.allowPhotoRequest = false;
-					if (consumeWeekly || consumeRequest) {
-						fresh.imageTargetDate = buffer.imageTargetDate;
-						fresh.imageTargetTime = buffer.imageTargetTime;
-					}
 					await saveSensory(fresh);
 				});
 				bufferDirty = true;

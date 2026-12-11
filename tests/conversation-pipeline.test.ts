@@ -8,6 +8,7 @@ import {
 	processConversation,
 } from "../src/conversation.ts";
 import { RECENT_IMAGE_MAX_AGE_MS } from "../src/image-context.ts";
+import * as imageScheduler from "../src/image-scheduler.ts";
 import {
 	loadSemanticStore,
 	saveSemanticStore,
@@ -102,6 +103,32 @@ test("silence persists the user turn without inventing a bot response", async ()
 	);
 	expect(spies.replies).toHaveLength(0);
 	expect((await loadSensory(chatId)).messages).toHaveLength(1);
+});
+test("a silent turn persists the weekly photo target for the next turn", async () => {
+	const { ctx } = makeMockContext({ chatId: ++chatId });
+	const services = dependencies();
+	services.generate = async () => "[SILENCE]";
+	const week = imageScheduler.getWeekStart();
+	const target = new Date(Date.now() + 60_000).toISOString();
+	const schedule = spyOn(imageScheduler, "shouldGenerateImageNow")
+		.mockImplementationOnce((buffer) => {
+			buffer.imageTargetDate = week;
+			buffer.imageTargetTime = target;
+			return false;
+		})
+		.mockImplementationOnce((buffer) => {
+			expect(buffer.imageTargetDate).toBe(week);
+			expect(buffer.imageTargetTime).toBe(target);
+			return false;
+		});
+	try {
+		await processConversation(ctx, "hola", "Ana", {}, services);
+		expect((await loadSensory(chatId)).imageTargetTime).toBe(target);
+		await processConversation(ctx, "buenas", "Ana", {}, services);
+		expect(schedule).toHaveBeenCalledTimes(2);
+	} finally {
+		schedule.mockRestore();
+	}
 });
 test("historical-context bypass skips retrieval", async () => {
 	const { ctx } = makeMockContext({ chatId: ++chatId });

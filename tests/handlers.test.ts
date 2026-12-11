@@ -81,6 +81,20 @@ describe("image-scheduler", () => {
 		const date = new Date(target);
 		expect(date.getTime()).not.toBeNaN();
 	});
+
+	test("draws the target at a local clock time on the bot's Sunday", async () => {
+		const { botNow } = await import("../src/bot-time.ts");
+		const { generateRandomWeeklyTargetTime } = await import(
+			"../src/image-scheduler.ts"
+		);
+		const start = Date.parse("2026-12-14T00:00:00Z");
+		const target = generateRandomWeeklyTargetTime(start, () => 0.99);
+		const localStart = botNow(start);
+		const sunday = localStart.add((7 - localStart.day()) % 7, "day");
+		expect(botNow(Date.parse(target)).format("YYYY-MM-DD HH:mm")).toBe(
+			`${sunday.format("YYYY-MM-DD")} 23:59`,
+		);
+	});
 });
 
 // atomicWriteFile integration test
