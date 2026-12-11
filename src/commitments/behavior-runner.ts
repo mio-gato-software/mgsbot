@@ -329,7 +329,7 @@ export async function checkAndSendTaskBehaviors(
 					timestamp: Date.now(),
 				});
 			});
-			await logBotMessage(text);
+			await logBotMessage(task.chatId, text);
 		},
 	});
 }

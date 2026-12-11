@@ -1,4 +1,5 @@
 import type { Bot } from "grammy";
+import { errorSummary } from "./alerts.ts";
 import { setBotOff } from "./bot-state.ts";
 import { isGroupChat } from "./conversation.ts";
 import { log } from "./logger.ts";
@@ -17,9 +18,16 @@ import {
 	isChatProviderName,
 } from "./provider-options.ts";
 import { getChatProviderInfo, switchChatProvider } from "./providers/index.ts";
-import { parseEnvFile } from "./utils.ts";
+import { parseEnvFile, truncateText } from "./utils.ts";
 
 const ALLOWED_GROUP_ID = Number(process.env.ALLOWED_GROUP_ID);
+const MEMORY_REPLY_LIMIT = 4000;
+
+function boundMemoryReply(text: string): string {
+	return text.length > MEMORY_REPLY_LIMIT
+		? `${truncateText(text, MEMORY_REPLY_LIMIT - 1)}…`
+		: text;
+}
 
 export function registerCommands(bot: Bot): void {
 	// /provider — switch chat provider (DM only, owner only)
@@ -60,7 +68,7 @@ export function registerCommands(bot: Bot): void {
 				`Cambiado a proveedor: ${provider.name}\nModelo: ${provider.model}`,
 			);
 		} catch (error) {
-			await ctx.reply(`Error cambiando proveedor: ${error}`);
+			await ctx.reply(`Error cambiando proveedor: ${errorSummary(error)}`);
 		}
 	});
 
@@ -89,7 +97,9 @@ export function registerCommands(bot: Bot): void {
 					"✅ allowPhotoRequest activado para el grupo. La próxima solicitud directa de foto en el grupo enviará una imagen contextual y luego se desactivará automáticamente.",
 				);
 			} catch (error) {
-				await ctx.reply(`Error activando allowPhotoRequest: ${error}`);
+				await ctx.reply(
+					`Error activando allowPhotoRequest: ${errorSummary(error)}`,
+				);
 			}
 		} else {
 			const chatId = ctx.chat?.id;
@@ -104,7 +114,9 @@ export function registerCommands(bot: Bot): void {
 					"✅ allowPhotoRequest activado para este DM. La próxima solicitud directa de foto aquí enviará una imagen contextual y luego se desactivará automáticamente.",
 				);
 			} catch (error) {
-				await ctx.reply(`Error activando allowPhotoRequest: ${error}`);
+				await ctx.reply(
+					`Error activando allowPhotoRequest: ${errorSummary(error)}`,
+				);
 			}
 		}
 	});
@@ -131,14 +143,28 @@ export function registerCommands(bot: Bot): void {
 	// /off — disable bot responses
 	bot.command("off", async (ctx) => {
 		if (isGroupChat(ctx)) return;
-		setBotOff(true);
+		try {
+			setBotOff(true);
+		} catch (error) {
+			await ctx.reply(
+				`No pude guardar el estado del bot: ${errorSummary(error)}`,
+			);
+			return;
+		}
 		await ctx.reply("😴 Bot apagado. Responderé con 😴 hasta que uses /on.");
 	});
 
 	// /on — re-enable bot responses
 	bot.command("on", async (ctx) => {
 		if (isGroupChat(ctx)) return;
-		setBotOff(false);
+		try {
+			setBotOff(false);
+		} catch (error) {
+			await ctx.reply(
+				`No pude guardar el estado del bot: ${errorSummary(error)}`,
+			);
+			return;
+		}
 		await ctx.reply("✅ Bot encendido. Respondiendo normalmente.");
 	});
 
@@ -152,7 +178,7 @@ export function registerCommands(bot: Bot): void {
 				`Optimizado:\n\nSemantic facts: ${result.total}\nArchivados por baja confianza: ${result.archived}`,
 			);
 		} catch (error) {
-			await ctx.reply(`Error optimizando: ${error}`);
+			await ctx.reply(`Error optimizando: ${errorSummary(error)}`);
 		}
 	});
 
@@ -163,53 +189,63 @@ export function registerCommands(bot: Bot): void {
 		const parts = raw.split(/\s+/).filter(Boolean);
 		const sub = parts[0]?.toLowerCase() ?? "";
 
-		if (sub === "forget" || sub === "olvidar" || sub === "retire") {
-			const idArg = parts[1]?.trim() ?? "";
-			if (!idArg) {
-				await ctx.reply(
-					"Uso: /memories forget <id>\nPrimero busca el ID con /memories o /memories <texto>.",
+		const reply = (text: string) => ctx.reply(boundMemoryReply(text));
+		try {
+			if (sub === "forget" || sub === "olvidar" || sub === "retire") {
+				const idArg = parts[1]?.trim() ?? "";
+				if (!idArg) {
+					await reply(
+						"Uso: /memories forget <id>\nPrimero busca el ID con /memories o /memories <texto>.",
+					);
+					return;
+				}
+				const result = await retireSemanticFactByOwner(idArg);
+				if (result.status === "not_found") {
+					await reply(`No encontré ningún hecho activo con ID "${idArg}".`);
+					return;
+				}
+				if (result.status === "ambiguous") {
+					await reply(
+						`Ese prefijo coincide con ${result.matches.length} hechos. Usa un ID más específico:\n${result.matches
+							.slice(0, 15)
+							.map((f) => `- ${f.id}`)
+							.join("\n")}`,
+					);
+					return;
+				}
+				const label = result.fact.subject ?? result.fact.category;
+				await reply(
+					`✅ Hecho retirado:\n[${label}] ${result.fact.content}\nID: ${result.fact.id}`,
 				);
 				return;
 			}
-			const result = await retireSemanticFactByOwner(idArg);
-			if (result.status === "not_found") {
-				await ctx.reply(`No encontré ningún hecho activo con ID "${idArg}".`);
-				return;
-			}
-			if (result.status === "ambiguous") {
-				await ctx.reply(
-					`Ese prefijo coincide con ${result.matches.length} hechos. Usa un ID más específico:\n${result.matches.map((f) => `- ${f.id}`).join("\n")}`,
+
+			const facts = await searchActiveSemanticFacts(raw || undefined, 15);
+			if (facts.length === 0) {
+				await reply(
+					raw
+						? `No encontré hechos activos que coincidan con "${raw}".`
+						: "No hay hechos permanentes activos guardados.",
 				);
 				return;
 			}
-			const label = result.fact.subject ?? result.fact.category;
-			await ctx.reply(
-				`✅ Hecho retirado:\n[${label}] ${result.fact.content}\nID: ${result.fact.id}`,
-			);
-			return;
-		}
 
-		const facts = await searchActiveSemanticFacts(raw || undefined, 15);
-		if (facts.length === 0) {
+			const header = raw
+				? `Hechos activos para "${raw}" (${facts.length}):`
+				: `Hechos permanentes activos (${facts.length}):`;
+			const lines = facts.map((fact) => {
+				const tag = fact.permanent ? "[perm] " : "";
+				const label = fact.subject ?? fact.category;
+				return `• ${tag}[${label}] ${fact.content}\n  id: ${fact.id}`;
+			});
+			const footer =
+				"\nPara retirar uno: /memories forget <id>\nPara buscar: /memories <texto>";
+			const text = `${header}\n\n${lines.join("\n")}\n${footer}`;
+			await reply(text);
+		} catch (error) {
 			await ctx.reply(
-				raw
-					? `No encontré hechos activos que coincidan con "${raw}".`
-					: "No hay hechos permanentes activos guardados.",
+				`No pude consultar o actualizar las memorias: ${errorSummary(error)}`,
 			);
-			return;
 		}
-
-		const header = raw
-			? `Hechos activos para "${raw}" (${facts.length}):`
-			: `Hechos permanentes activos (${facts.length}):`;
-		const lines = facts.map((fact) => {
-			const tag = fact.permanent ? "[perm] " : "";
-			const label = fact.subject ?? fact.category;
-			return `• ${tag}[${label}] ${fact.content}\n  id: ${fact.id}`;
-		});
-		const footer =
-			"\nPara retirar uno: /memories forget <id>\nPara buscar: /memories <texto>";
-		const text = `${header}\n\n${lines.join("\n")}\n${footer}`;
-		await ctx.reply(text.length > 4000 ? `${text.slice(0, 3980)}...` : text);
 	});
 }

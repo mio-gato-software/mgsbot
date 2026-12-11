@@ -1,5 +1,6 @@
 import { DEFAULT_OPENAI_CHAT_MODEL } from "./ai/platform.ts";
-import { type BotLanguage, loadConfig, saveConfig } from "./config.ts";
+import { type BotLanguage, loadConfig, saveBotLanguage } from "./config.ts";
+import { log } from "./logger.ts";
 import { atomicWriteFileSync, parseEnvFile } from "./utils.ts";
 
 interface WizardData {
@@ -124,12 +125,9 @@ export function buildWizardEnv(
 }
 
 function writeEnvFile(data: WizardData): void {
-	atomicWriteFileSync("./.env", buildWizardEnv(data, parseEnvFile()), 0o600);
-
-	// Save language to bot config
-	const currentConfig = loadConfig();
-	currentConfig.language = data.language;
-	saveConfig(currentConfig);
+	const env = buildWizardEnv(data, parseEnvFile());
+	saveBotLanguage(data.language);
+	atomicWriteFileSync("./.env", env, 0o600);
 }
 
 function parseFormBody(body: string): Record<string, string> {
@@ -804,8 +802,17 @@ export async function runSetupWizard({
 						);
 					}
 
-					// Write .env and signal completion
-					writeEnvFile(data);
+					try {
+						writeEnvFile(data);
+					} catch (error) {
+						log.error("[wizard] Could not save configuration", error);
+						return new Response(
+							data.language === "es"
+								? "No se pudo guardar la configuración. Revisa bot_config.json y los permisos de escritura."
+								: "Could not save configuration. Check bot_config.json and file permissions.",
+							{ status: 500 },
+						);
+					}
 
 					// Schedule server shutdown after response is sent
 					setTimeout(() => {

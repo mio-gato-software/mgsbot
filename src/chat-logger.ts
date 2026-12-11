@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
-import { appendFile, mkdir, readdir, unlink } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { botNow } from "./bot-time.ts";
 import { getBotName } from "./config.ts";
 import { log } from "./logger.ts";
 
-const LOGS_DIR = "./logs";
+const LOGS_DIR = process.env.CHAT_LOG_DIR?.trim() || "./logs";
 const enabled = process.env.ENABLE_CHAT_LOG === "true";
 
 const DEFAULT_RETENTION_DAYS = 30;
@@ -13,70 +14,102 @@ const retentionDays = (() => {
 	return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RETENTION_DAYS;
 })();
 
-// Date string of the last write; retention only runs when it changes.
 let lastLoggedDate: string | null = null;
+let writes = Promise.resolve();
 
-async function pruneOldLogs(today: string): Promise<void> {
+async function openDailyLog(name: string, create = false) {
+	const flags =
+		constants.O_WRONLY |
+		constants.O_APPEND |
+		constants.O_NOFOLLOW |
+		constants.O_NONBLOCK;
+	const file = await open(
+		join(LOGS_DIR, name),
+		create ? flags | constants.O_CREAT : flags,
+		0o600,
+	);
 	try {
-		const cutoff = botNow().subtract(retentionDays, "day").format("YYYY-MM-DD");
-		const files = await readdir(LOGS_DIR);
-		for (const file of files) {
-			const match = file.match(/^(\d{4}-\d{2}-\d{2})\.txt$/);
-			if (match?.[1] && match[1] < cutoff && match[1] !== today) {
-				await unlink(`${LOGS_DIR}/${file}`).catch(() => {});
-			}
-		}
+		const status = await file.stat();
+		if (!status.isFile())
+			throw new Error("Chat log path is not a regular file");
+		if ((status.mode & 0o777) !== 0o600) await file.chmod(0o600);
+		return file;
 	} catch (error) {
-		log.error("[chat-logger] Error pruning old logs:", error);
+		await file.close();
+		throw error;
 	}
 }
 
-function formatTimestamp(date?: Date | number): string {
-	const d = botNow(date);
-	return d.format("YYYY-MM-DD HH:mm:ss");
-}
-
-function getDailyFilePath(): string {
-	const d = botNow();
-	return `${LOGS_DIR}/${d.format("YYYY-MM-DD")}.txt`;
-}
-
-async function ensureDir(): Promise<void> {
-	if (!existsSync(LOGS_DIR)) {
-		await mkdir(LOGS_DIR, { recursive: true });
+async function maintainLogs(today: string, cutoff: string): Promise<void> {
+	const files = await readdir(LOGS_DIR, { withFileTypes: true });
+	for (const file of files) {
+		const match = file.name.match(/^(\d{4}-\d{2}-\d{2})\.txt$/);
+		const date = match?.[1];
+		if (!file.isFile() || !date || date === today) continue;
+		try {
+			if (date < cutoff) {
+				await unlink(join(LOGS_DIR, file.name));
+			} else {
+				const handle = await openDailyLog(file.name);
+				await handle.close();
+			}
+		} catch (error) {
+			log.error("[chat-logger] Could not maintain a daily log", error);
+		}
 	}
 }
 
-async function appendToLog(line: string): Promise<void> {
-	await ensureDir();
-	const today = botNow().format("YYYY-MM-DD");
-	if (today !== lastLoggedDate) {
-		lastLoggedDate = today;
-		await pruneOldLogs(today);
-	}
-	await appendFile(getDailyFilePath(), line, "utf-8");
+function appendToLog(
+	chatId: number,
+	name: string,
+	content: string,
+	spacing: string,
+): Promise<void> {
+	const now = botNow();
+	const today = now.format("YYYY-MM-DD");
+	const timestamp = now.format("YYYY-MM-DD HH:mm:ss");
+	writes = writes
+		.then(async () => {
+			if (today !== lastLoggedDate) {
+				await mkdir(LOGS_DIR, { recursive: true, mode: 0o700 });
+				await maintainLogs(
+					today,
+					now.subtract(retentionDays, "day").format("YYYY-MM-DD"),
+				);
+				lastLoggedDate = today;
+			}
+			const file = await openDailyLog(`${today}.txt`, true);
+			try {
+				await file.writeFile(
+					`[chat ${chatId}] [${name} - ${timestamp}] ${content}${spacing}`,
+					"utf-8",
+				);
+			} finally {
+				await file.close();
+			}
+		})
+		.catch((error) => {
+			log.error("[chat-logger] Could not append to the chat log", error);
+		});
+	return writes;
 }
 
 export async function logUserMessage(
+	chatId: number,
 	userName: string,
+	content: string,
+): Promise<void> {
+	if (enabled) await appendToLog(chatId, userName, content, "\n");
+}
+
+export async function logBotMessage(
+	chatId: number,
 	content: string,
 ): Promise<void> {
 	if (!enabled) return;
 	try {
-		const ts = formatTimestamp();
-		await appendToLog(`[${userName} - ${ts}] ${content}\n`);
+		await appendToLog(chatId, getBotName(), content, "\n\n");
 	} catch (error) {
-		log.error("[chat-logger] Error logging user message:", error);
-	}
-}
-
-export async function logBotMessage(content: string): Promise<void> {
-	if (!enabled) return;
-	try {
-		const ts = formatTimestamp();
-		const botName = getBotName();
-		await appendToLog(`[${botName} - ${ts}] ${content}\n\n`);
-	} catch (error) {
-		log.error("[chat-logger] Error logging bot message:", error);
+		log.error("[chat-logger] Could not log the bot message", error);
 	}
 }

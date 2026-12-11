@@ -668,7 +668,7 @@ export async function checkAndSendScheduledTasks(
 					timestamp: Date.now(),
 				});
 			});
-			await logBotMessage(message);
+			await logBotMessage(task.chatId, message);
 			await drainPromotionSpool(task.chatId);
 		},
 	};

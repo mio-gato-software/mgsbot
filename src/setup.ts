@@ -169,7 +169,17 @@ export async function processSetupConversation(
 				birthYear > 0 &&
 				birthYear <= new Date().getFullYear()
 			) {
-				saveConfig(profile);
+				try {
+					saveConfig(profile);
+				} catch (error) {
+					log.error("[setup] Could not save configuration", error);
+					await ctx.reply(
+						lang === "en"
+							? "I could not save the configuration. Your setup conversation is still here."
+							: "No pude guardar la configuración. La conversación de configuración sigue disponible.",
+					);
+					return;
+				}
 
 				// Clear the setup conversation to start fresh
 				await withChatLock(chatId, async () => {

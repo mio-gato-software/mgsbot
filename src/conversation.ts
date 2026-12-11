@@ -333,7 +333,10 @@ export async function processConversation(
 				return { buffer: buf, overflow, allowPhotoRequest, shouldGenImage };
 			});
 		if (!userTurnAlreadyRecorded) {
-			trackBackground("chat-log", logUserMessage(userName, storedUserContent));
+			trackBackground(
+				"chat-log",
+				logUserMessage(chatId, userName, storedUserContent),
+			);
 		}
 
 		// Promote overflow to memory in background (spooled for retry on failure)
@@ -647,7 +650,7 @@ export async function processConversation(
 					}),
 				announce: async (notice) => {
 					await ctx.reply(notice);
-					trackBackground("chat-log", logBotMessage(notice));
+					trackBackground("chat-log", logBotMessage(chatId, notice));
 				},
 			});
 			if (reviewDraft && !deferred) {
@@ -752,7 +755,7 @@ export async function processConversation(
 			const fresh = await loadSensory(chatId);
 			return addMessageToSensory(fresh, botMessage);
 		});
-		trackBackground("chat-log", logBotMessage(result.cleanedText));
+		trackBackground("chat-log", logBotMessage(chatId, result.cleanedText));
 
 		// Promote bot overflow too (spooled for retry on failure)
 		if (botOverflow) {
@@ -796,7 +799,10 @@ export async function observeConversationTurn(
 			source: "passive",
 		});
 	});
-	trackBackground("chat-log", logUserMessage(userName, storedUserContent));
+	trackBackground(
+		"chat-log",
+		logUserMessage(chatId, userName, storedUserContent),
+	);
 
 	// Passively witnessed messages (the bot wasn't addressed) still get a shot
 	// at long-term memory, but only above a higher importance bar so ambient
