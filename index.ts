@@ -225,7 +225,7 @@ if (!existsSync("./audios")) mkdirSync("./audios", { recursive: true });
 await initMemoryDirs();
 // A failed backup must stop startup before migrations can change existing data.
 await runMemoryBackup();
-initEmbeddingCache();
+await initEmbeddingCache();
 await reembedStaleMemory().catch((err) => {
 	log.error("[reembed] Startup embedding migration failed:", err);
 });

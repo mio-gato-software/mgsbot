@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import type { GoogleGenAI } from "@google/genai";
 import { createGoogleClient } from "./ai/google-client.ts";
 import { getOpenAIClient } from "./ai/openai-client.ts";
@@ -8,7 +7,8 @@ import {
 	resolveEmbeddingModel,
 	resolveEmbeddingProvider,
 } from "./ai/platform.ts";
-import { log } from "./logger.ts";
+import { EmbeddingCache } from "./embedding-cache.ts";
+import { log, summarizeError } from "./logger.ts";
 import { recordMemoryUsage } from "./memory/usage-metrics.ts";
 import {
 	abortableDelay,
@@ -17,7 +17,6 @@ import {
 	withDeadline,
 } from "./operation-deadline.ts";
 import { memoryPath } from "./runtime-paths.ts";
-import { atomicWriteFile, isFileNotFound } from "./utils.ts";
 
 let _ai: GoogleGenAI | null = null;
 function getAI(): GoogleGenAI {
@@ -33,48 +32,20 @@ export function getEmbeddingDim(): number {
 	return resolveEmbeddingDim();
 }
 
-const CACHE_PATH = memoryPath("embedding-cache.json");
 const MAX_CACHE_ENTRIES = 5000;
+let cachePromise: Promise<EmbeddingCache | undefined> | undefined;
 
-let diskCache: Map<string, number[]> = new Map();
-let diskCacheDirty = false;
-let cacheRevision = 0;
-let cacheLoaded = false;
-let persistTail = Promise.resolve();
-
-export function initEmbeddingCache(): void {
-	if (cacheLoaded) return;
-	cacheLoaded = true;
-	try {
-		if (existsSync(CACHE_PATH)) {
-			const raw = readFileSync(CACHE_PATH, "utf-8");
-			const entries = JSON.parse(raw) as [string, number[]][];
-			diskCache = new Map(entries);
-			log.debug(
-				`[embeddings] Loaded ${diskCache.size} cached embeddings from disk`,
+export function initEmbeddingCache() {
+	cachePromise ??= EmbeddingCache.open(memoryPath(), MAX_CACHE_ENTRIES).catch(
+		(error) => {
+			log.warn(
+				"[embeddings] Disk cache is unavailable:",
+				summarizeError(error),
 			);
-		}
-	} catch (err) {
-		if (!isFileNotFound(err)) {
-			log.error("[embeddings] Error loading cache:", err);
-		}
-		diskCache = new Map();
-	}
-}
-
-async function persistDiskCache(): Promise<void> {
-	if (!diskCacheDirty) return;
-	try {
-		if (diskCache.size > MAX_CACHE_ENTRIES) {
-			const entries = [...diskCache.entries()];
-			diskCache = new Map(entries.slice(entries.length - MAX_CACHE_ENTRIES));
-		}
-		const revision = cacheRevision;
-		await atomicWriteFile(CACHE_PATH, JSON.stringify([...diskCache.entries()]));
-		if (cacheRevision === revision) diskCacheDirty = false;
-	} catch (error) {
-		log.error("[embeddings] Failed to persist cache:", error);
-	}
+			return undefined;
+		},
+	);
+	return cachePromise;
 }
 
 function hashText(text: string): string {
@@ -122,12 +93,15 @@ export async function generateEmbedding(text: string): Promise<number[]> {
 async function generateEmbeddingWithinDeadline(
 	text: string,
 ): Promise<number[]> {
-	initEmbeddingCache();
+	const cache = await initEmbeddingCache();
 	const hash = hashText(text);
-	const cached = diskCache.get(hash);
+	let cached: number[] | undefined;
+	try {
+		cached = cache?.get(hash);
+	} catch (error) {
+		log.warn("[embeddings] Cache read failed:", summarizeError(error));
+	}
 	if (cached) {
-		diskCache.delete(hash);
-		diskCache.set(hash, cached);
 		await recordMemoryUsage({
 			operation: "embedding",
 			model: `${resolveEmbeddingProvider()}:${getEmbeddingModel()}`,
@@ -162,9 +136,11 @@ async function generateEmbeddingWithinDeadline(
 				inputTokens,
 				durationMs: Date.now() - start,
 			});
-			diskCache.set(hash, embedding);
-			diskCacheDirty = true;
-			cacheRevision++;
+			try {
+				cache?.set(hash, embedding);
+			} catch (error) {
+				log.warn("[embeddings] Cache write failed:", summarizeError(error));
+			}
 			log.debug(
 				`[embeddings:${provider}] Generated embedding for: "${text.slice(0, 60)}..."`,
 			);
@@ -201,17 +177,15 @@ async function generateEmbeddingWithinDeadline(
 }
 
 export async function flushEmbeddingCache(): Promise<void> {
-	persistTail = persistTail.then(persistDiskCache);
-	await persistTail;
+	try {
+		(await cachePromise)?.flush();
+	} catch (error) {
+		log.warn("[embeddings] Cache flush failed:", summarizeError(error));
+	}
 }
 
 export async function clearEmbeddingCache(): Promise<void> {
-	cacheLoaded = true;
-	diskCache = new Map();
-	diskCacheDirty = true;
-	cacheRevision++;
-	persistTail = persistTail.then(persistDiskCache);
-	await persistTail;
+	(await initEmbeddingCache())?.clear();
 }
 
 export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
