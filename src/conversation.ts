@@ -59,6 +59,7 @@ import {
 	loadSensory,
 	passivePromotionBar,
 	reinforceRecalledFacts,
+	saveSensory,
 	withChatLock,
 } from "./memory/index.ts";
 import {
@@ -286,13 +287,29 @@ export async function processConversation(
 		if (incomingImage && !incomingImage.dimensions && userImagePath)
 			incomingImage.dimensions = await readImageDimensions(userImagePath);
 		const userTurnAlreadyRecorded = options?.userTurnAlreadyRecorded === true;
-		const { buffer, overflow, allowPhotoRequest } = await withChatLock(
-			chatId,
-			async () => {
+		const { buffer, overflow, allowPhotoRequest, shouldGenImage } =
+			await withChatLock(chatId, async () => {
 				const buf = await loadSensory(chatId);
-				const allow = buf.allowPhotoRequest === true;
+				const allowPhotoRequest = buf.allowPhotoRequest === true;
+				const previousTarget = buf.imageTargetTime;
+				const previousWeek = buf.imageTargetDate;
+				const shouldGenImage =
+					!isSimpleAssistantMode &&
+					!options.groupQuestion &&
+					(isFullAccessActive() || shouldGenerateImageNow(buf));
 				if (userTurnAlreadyRecorded) {
-					return { buffer: buf, overflow: null, allowPhotoRequest: allow };
+					if (
+						buf.imageTargetTime !== previousTarget ||
+						buf.imageTargetDate !== previousWeek
+					) {
+						await saveSensory(buf);
+					}
+					return {
+						buffer: buf,
+						overflow: null,
+						allowPhotoRequest,
+						shouldGenImage,
+					};
 				}
 				const userMessage: ConversationMessage = {
 					role: "user",
@@ -304,10 +321,9 @@ export async function processConversation(
 					timestamp: Date.now(),
 					image: incomingImage,
 				};
-				const ov = await addMessageToSensory(buf, userMessage);
-				return { buffer: buf, overflow: ov, allowPhotoRequest: allow };
-			},
-		);
+				const overflow = await addMessageToSensory(buf, userMessage);
+				return { buffer: buf, overflow, allowPhotoRequest, shouldGenImage };
+			});
 		if (!userTurnAlreadyRecorded) {
 			trackBackground("chat-log", logUserMessage(userName, storedUserContent));
 		}
@@ -389,14 +405,6 @@ export async function processConversation(
 					imageContextNote =
 						"[The recent image could not be retrieved. Do not invent visual details; if needed, ask the user to reply to the original photo to retry.]";
 				}
-			}
-		}
-
-		let shouldGenImage = false;
-		if (!isSimpleAssistantMode && !options.groupQuestion) {
-			shouldGenImage = shouldGenerateImageNow(buffer);
-			if (isFullAccessActive()) {
-				shouldGenImage = true;
 			}
 		}
 
