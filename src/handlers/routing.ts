@@ -199,7 +199,9 @@ export function detectMentionType(
 	for (const entity of entities) {
 		if (entity.type === "mention") {
 			const mention = text.slice(entity.offset, entity.offset + entity.length);
-			if (mention === `@${ctx.me?.username}`) return "tag";
+			const username = ctx.me?.username;
+			if (username && mention.toLowerCase() === `@${username.toLowerCase()}`)
+				return "tag";
 		}
 	}
 
@@ -299,15 +301,41 @@ export async function classifyGroupTurn(
 	return decision;
 }
 
-export async function resolveMediaMention(
+export interface MediaRoute {
+	mentionType: MentionType;
+	groupContinuation?: boolean;
+	groupQuestion?: boolean;
+}
+
+export function mediaRouteFromDecision(
+	ctx: Context,
+	mentionType: MentionType,
+	decision: Awaited<ReturnType<typeof classifyGroupTurn>>,
+): MediaRoute {
+	if (mentionType !== "none" || decision?.action !== "respond")
+		return { mentionType };
+	if (decision.addressing === "direct") return { mentionType: "name" };
+	if (ctx.message?.reply_to_message || ctx.message?.forward_origin)
+		return { mentionType };
+	if (decision.addressing === "continuation")
+		return { mentionType, groupContinuation: true };
+	if (decision.addressing === "group_question")
+		return { mentionType, groupQuestion: true };
+	return { mentionType };
+}
+
+export async function resolveMediaRoute(
 	ctx: Context,
 	requestText: string | undefined,
 	userName: string,
-): Promise<MentionType> {
+	imageAttached?: boolean,
+): Promise<MediaRoute> {
 	const telegram = detectMentionType(ctx, ctx.me.id);
-	if (telegram !== "none" || !isGroupChat(ctx) || !requestText) return telegram;
-	const decision = await classifyGroupTurn(ctx, requestText, userName);
-	return decision?.addressing === "direct" && decision.action === "respond"
-		? "name"
-		: "none";
+	if (telegram !== "none" || !isGroupChat(ctx) || !requestText)
+		return { mentionType: telegram };
+	return mediaRouteFromDecision(
+		ctx,
+		telegram,
+		await classifyGroupTurn(ctx, requestText, userName, imageAttached),
+	);
 }

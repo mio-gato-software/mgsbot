@@ -179,6 +179,49 @@ describe("detectMentionType", () => {
 	});
 });
 
+test("Telegram username mentions are case-insensitive", () => {
+	const text = `@${BOT.username.toUpperCase()}`;
+	const { ctx } = makeMockContext({
+		chatType: "group",
+		me: BOT,
+		text,
+		entities: [{ type: "mention", offset: 0, length: text.length }],
+	});
+	expect(detectMentionType(ctx, BOT.id)).toBe("tag");
+});
+
+test("a silent spontaneous turn leaves the delivery quota available", async () => {
+	const chatId = -100558;
+	const { ctx } = makeMockContext({
+		chatId,
+		chatType: "group",
+		text: "Qué buena tarde",
+	});
+	const classify = spyOn(
+		classifiers,
+		"classifyGroupSocialIntent",
+	).mockResolvedValue({
+		addressing: "ambient",
+		action: "respond",
+		confidence: 1,
+	});
+	const observe = spyOn(
+		conversation,
+		"observeConversationTurn",
+	).mockResolvedValue(undefined);
+	const process = spyOn(conversation, "processConversation").mockResolvedValue(
+		false,
+	);
+	try {
+		await groupTextHandler()(ctx);
+		expect(process).toHaveBeenCalledTimes(1);
+		expect(canAutoReplyInGroup(chatId)).toBe(true);
+	} finally {
+		classify.mockRestore();
+		observe.mockRestore();
+		process.mockRestore();
+	}
+});
 describe("getTelegramReplyContext", () => {
 	test("undefined when the message is not a reply", () => {
 		const { ctx } = makeMockContext({ text: "hola" });

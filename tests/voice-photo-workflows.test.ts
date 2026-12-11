@@ -466,6 +466,12 @@ test.each([
 	["Aquí está lo que te debía por la apuesta.", "continuation", 58, true],
 	["Al final sí te hice la caricatura.", "continuation", 90, true],
 	["Les comparto el dibujo del equipo.", "ambient", 58, false],
+	[
+		"¿Alguien distingue el número en la gráfica?",
+		"group_question",
+		undefined,
+		true,
+	],
 ] as const)(
 	"group photo caption %s routes as %s after %s minutes",
 	async (caption, addressing, minutesSinceLastBotMessage, shouldReply) => {
