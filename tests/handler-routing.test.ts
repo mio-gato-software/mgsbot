@@ -13,6 +13,7 @@ import {
 	registerGroupAutoReply,
 	resetGroupState,
 } from "../src/group-state.ts";
+import { classifyGroupTurn } from "../src/handlers/routing.ts";
 import {
 	buildGroupResponseOptions,
 	buildPassiveVoiceContent,
@@ -413,6 +414,42 @@ test("a late group follow-up can reply during the spontaneous cooldown", async (
 		process.mockRestore();
 		observe.mockRestore();
 		resetGroupState();
+	}
+});
+
+test("group context follows Telegram order when delivery timestamps disagree", async () => {
+	const chatId = -100557;
+	const now = Date.now();
+	const buffer = await loadSensory(chatId);
+	buffer.messages = [
+		{
+			role: "model",
+			content: "Earlier reply",
+			timestamp: now + 60_000,
+			telegramMessageId: 50,
+		},
+		{
+			role: "model",
+			content: "Later reply",
+			timestamp: now - 60_000,
+			telegramMessageId: 52,
+		},
+	];
+	await saveSensory(buffer);
+	const { ctx } = makeMockContext({ chatId, chatType: "group", messageId: 51 });
+	Object.assign(ctx.message ?? {}, { date: Math.floor(now / 1000) });
+	const classify = spyOn(
+		classifiers,
+		"classifyGroupSocialIntent",
+	).mockResolvedValue(null);
+	try {
+		await classifyGroupTurn(ctx, "¿Y después?", "Ana");
+		expect(classify.mock.calls[0]?.[0]).toMatchObject({
+			lastBotMessage: "Earlier reply",
+			minutesSinceLastBotMessage: 0,
+		});
+	} finally {
+		classify.mockRestore();
 	}
 });
 

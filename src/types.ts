@@ -8,6 +8,7 @@
 export type MentionType = "none" | "reply" | "tag" | "name";
 
 export interface ConversationMessage {
+	telegramMessageId?: number;
 	/** Saved task that produced this delivered bot message, when known. */
 	reportTaskId?: string;
 	/** Original user instruction kept separate from fetched/transcribed reference material. */

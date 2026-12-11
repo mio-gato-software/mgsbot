@@ -11,6 +11,7 @@ export const messageSchema = z
 		userText: z.string().optional(),
 		userTextVerified: z.literal(true).optional(),
 		reportTaskId: z.string().min(1).max(100).optional(),
+		telegramMessageId: z.number().int().positive().optional(),
 		timestamp,
 		name: z.string().optional(),
 		userId: z.number().optional(),

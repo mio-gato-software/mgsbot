@@ -50,6 +50,7 @@ export interface SendResponseOptions {
 }
 
 export interface SendResponseResult {
+	telegramMessageId?: number;
 	preparedPhotoId?: number;
 	cleanedText: string;
 	bufferDirty: boolean;
@@ -78,20 +79,23 @@ export async function sendTextReply(
 	ctx: Context,
 	text: string,
 	replyOptions: ReturnType<typeof buildReplyOptions> = {},
-): Promise<void> {
+): Promise<number | undefined> {
+	let firstId: number | undefined;
 	for (let offset = 0; offset < text.length; ) {
 		let end = Math.min(offset + 4000, text.length);
 		// Avoid cutting a UTF-16 surrogate pair across messages.
 		if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? "")) end--;
 		const chunk = text.slice(offset, end);
-		await withMarkdownFallback((parseMode) =>
+		const delivered = await withMarkdownFallback((parseMode) =>
 			ctx.reply(chunk, {
 				...replyOptions,
 				...(parseMode ? { parse_mode: parseMode } : {}),
 			}),
 		);
+		firstId ??= delivered?.message_id;
 		offset = end;
 	}
+	return firstId;
 }
 
 async function preparePhoto(
@@ -198,6 +202,7 @@ export async function sendResponse(
 			cleanedText: plan.text,
 			bufferDirty: false,
 			preparedPhotoId: photo.message_id,
+			telegramMessageId: photo.message_id,
 		};
 	}
 	if (plan.reaction) {
@@ -228,8 +233,13 @@ export async function sendResponse(
 				loadConfig().language === "en"
 					? "I couldn't make another shot from that photo. Can we try again?"
 					: "No pude hacer otra toma a partir de esa foto. ¿Lo intentamos de nuevo?";
-			await sendTextReply(ctx, text, replyOptions);
-			return { sent: true, cleanedText: text, bufferDirty: false };
+			const telegramMessageId = await sendTextReply(ctx, text, replyOptions);
+			return {
+				sent: true,
+				cleanedText: text,
+				bufferDirty: false,
+				telegramMessageId,
+			};
 		}
 		if (prepared) {
 			const { photo, self, description } = prepared;
@@ -271,16 +281,22 @@ export async function sendResponse(
 					? [plan.text, `[${description}]`].filter(Boolean).join("\n")
 					: plan.text || `[${description}]`,
 				bufferDirty,
+				telegramMessageId: delivered.message_id,
 			};
 		}
 	}
 	if (plan.speech) {
 		let audioPath: string | undefined;
 		let voiceSent = false;
+		let telegramMessageId: number | undefined;
 		chatAction?.update("record_voice");
 		try {
 			audioPath = await dependencies.textToSpeech(plan.speech);
-			await ctx.replyWithVoice(new InputFile(audioPath), replyOptions);
+			const delivered = await ctx.replyWithVoice(
+				new InputFile(audioPath),
+				replyOptions,
+			);
+			telegramMessageId = delivered?.message_id;
 			voiceSent = true;
 		} catch (error) {
 			log.error("[TTS] Voice delivery failed:", error);
@@ -300,14 +316,24 @@ export async function sendResponse(
 						log.warn("[TTS] Transcription display failed:", error),
 					);
 		} else {
-			await sendTextReply(ctx, plan.text, replyOptions);
+			telegramMessageId = await sendTextReply(ctx, plan.text, replyOptions);
 		}
-		return { sent: true, cleanedText: plan.text, bufferDirty };
+		return {
+			sent: true,
+			cleanedText: plan.text,
+			bufferDirty,
+			telegramMessageId,
+		};
 	}
 	if (plan.text) {
 		chatAction?.update("typing");
-		await sendTextReply(ctx, plan.text, replyOptions);
-		sent = true;
+		const telegramMessageId = await sendTextReply(ctx, plan.text, replyOptions);
+		return {
+			sent: true,
+			cleanedText: plan.text,
+			bufferDirty,
+			telegramMessageId,
+		};
 	}
 	return sent ? { sent, cleanedText: plan.text, bufferDirty } : null;
 }

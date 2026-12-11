@@ -263,15 +263,14 @@ export async function classifyGroupTurn(
 	if (!chatId || !text.trim()) return null;
 	const buffer = await loadSensory(chatId);
 	const messageDate = ctx.message?.date;
-	// Earlier user updates are serialized per chat and stamped when processed.
-	// Bot messages delivered after this update was sent cannot be its context.
-	const recentMessages = messageDate
-		? buffer.messages.filter(
-				(turn) =>
-					turn.role !== "model" ||
-					Math.floor(turn.timestamp / 1000) <= messageDate,
-			)
-		: buffer.messages;
+	const messageId = ctx.message?.message_id;
+	// Use Telegram order for new messages and timestamps for older buffers.
+	const recentMessages = buffer.messages.filter((turn) => {
+		if (turn.role !== "model") return true;
+		if (messageId && turn.telegramMessageId)
+			return turn.telegramMessageId < messageId;
+		return !messageDate || Math.floor(turn.timestamp / 1000) <= messageDate;
+	});
 	const lastBotMessage = recentMessages.findLast(
 		(message) => message.role === "model",
 	);

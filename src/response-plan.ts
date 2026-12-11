@@ -61,7 +61,10 @@ export function parseResponse(
 ): ResponsePlan {
 	const { responseText: unquoted, quoteReplyRequested } =
 		extractQuoteReplyMarker(responseText);
-	let text = unquoted.replaceAll(SILENCE_MARKER, "").trim();
+	let text = unquoted
+		.replaceAll(SILENCE_MARKER, "")
+		.replace(/\[(?:IMAGE(?:_SELF|_EDIT)?|SELFIE_RETAKE|REACT):\s*\]/g, "")
+		.trim();
 	const reaction = text.match(REACTION_MARKER_REGEX)?.[1]?.trim();
 	text = text.replace(/\[REACT:\s*[^\]]+\]/g, "").trim();
 	const resend = text.includes("[SELFIE_RESEND]");
@@ -94,7 +97,7 @@ export function parseResponse(
 			}
 		: undefined;
 	text = text.replace(/\[IMAGE(?:_SELF|_EDIT)?:\s*[^\]]+\]/g, "").trim();
-	const speechPattern = /\[TTS\]([\s\S]+?)\[\/?TTS\]/g;
+	const speechPattern = /\[TTS\]([\s\S]*?)\[\/?TTS\]/g;
 	const speeches = [...text.matchAll(speechPattern)]
 		.map((match) => match[1]?.trim() ?? "")
 		.filter(Boolean);

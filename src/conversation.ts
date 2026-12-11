@@ -290,13 +290,15 @@ export async function processConversation(
 			userImagePath = undefined;
 			mediaAttachment = undefined;
 		}
+		if (options.groupQuestion) userImagePath = undefined;
 		if (incomingImage && !incomingImage.dimensions && userImagePath)
 			incomingImage.dimensions = await readImageDimensions(userImagePath);
 		const userTurnAlreadyRecorded = options?.userTurnAlreadyRecorded === true;
 		const { buffer, overflow, allowPhotoRequest, shouldGenImage } =
 			await withChatLock(chatId, async () => {
 				const buf = await loadSensory(chatId);
-				const allowPhotoRequest = buf.allowPhotoRequest === true;
+				const allowPhotoRequest =
+					!options.groupQuestion && buf.allowPhotoRequest === true;
 				const previousTarget = buf.imageTargetTime;
 				const previousWeek = buf.imageTargetDate;
 				const shouldGenImage =
@@ -738,6 +740,7 @@ export async function processConversation(
 	if (result && didRespond && result.cleanedText.trim()) {
 		const botMessage: ConversationMessage = {
 			role: "model",
+			telegramMessageId: result.telegramMessageId,
 			content: result.cleanedText,
 			reportTaskId: deliveredReportId,
 			timestamp: Date.now(),
