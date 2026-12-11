@@ -812,6 +812,30 @@ test("a group retry passes the replied-to bot photo caption to task interpretati
 	expect(received).toBe(true);
 });
 
+test("bot photo replies expose a read-only layout reference without recording a user photo", async () => {
+	const id = ++chatId;
+	const { ctx } = makeMockContext({
+		chatId: id,
+		messageId: 9,
+		text: "Ese diseño, por favor",
+		replyToMessage: {
+			message_id: 8,
+			from: { id: 42, is_bot: true },
+			photo: [{ file_id: "bot-report", width: 720, height: 1080 }],
+		},
+	});
+	const services = dependencies();
+	services.commitments = async (input, _deps, execution) => {
+		expect(input.referenceImage?.size).toBe("720×1080 px (2:3)");
+		expect(execution?.describeReference).toBeFunction();
+		return "";
+	};
+	const send = spyOn(services, "send");
+	await processConversation(ctx, "Ese diseño, por favor", "Ana", {}, services);
+	expect(send.mock.calls[0]?.[0].userImagePath).toBeUndefined();
+	expect((await loadSensory(id)).messages[0]?.image).toBeUndefined();
+});
+
 test("group continuation routing interprets an authorized report retry and uses image-only delivery", async () => {
 	const services = dependencies();
 	const text = "Inténtalo de nuevo";

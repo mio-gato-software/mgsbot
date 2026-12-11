@@ -40,6 +40,7 @@ import {
 	sanitizeBracketText,
 } from "./handlers/routing.ts";
 import { registerVoiceHandlers } from "./handlers/voice.ts";
+import { getRepliedBotImage } from "./image-context.ts";
 import { log } from "./logger.ts";
 import {
 	downloadAndTranscribeByFileId,
@@ -275,8 +276,11 @@ export function registerHandlers(bot: Bot): void {
 			const replyMsg = ctx.message.reply_to_message;
 			const replyVoice = replyMsg?.voice;
 			const replyAudio = replyMsg?.audio;
-			const replyPhoto = replyMsg?.photo;
-			const replyDocument = replyMsg?.document;
+			const replyImageIsFromBot = !!getRepliedBotImage(ctx);
+			const replyPhoto = replyImageIsFromBot ? undefined : replyMsg?.photo;
+			const replyDocument = replyImageIsFromBot
+				? undefined
+				: replyMsg?.document;
 
 			if (replyDocument) {
 				const documentSender = getTelegramUserName(replyMsg?.from);

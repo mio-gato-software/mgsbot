@@ -47,6 +47,31 @@ function groupTextHandler() {
 	return handleText;
 }
 
+test("a reply to the bot's photo follows the text route", async () => {
+	const { ctx } = makeMockContext({
+		chatType: "group",
+		text: "Mándamela otra vez",
+		replyToMessage: {
+			message_id: 4,
+			from: { id: BOT.id, is_bot: true },
+			photo: [{ file_id: "bot-photo", width: 640, height: 480 }],
+		},
+	});
+	const download = spyOn(media, "downloadImageByFileId");
+	const respond = spyOn(conversation, "processConversation").mockResolvedValue(
+		true,
+	);
+	try {
+		await groupTextHandler()(ctx);
+		expect(download).not.toHaveBeenCalled();
+		expect(respond).toHaveBeenCalledTimes(1);
+		expect(respond.mock.calls[0]?.[3]).toMatchObject({ mentionType: "reply" });
+	} finally {
+		respond.mockRestore();
+		download.mockRestore();
+	}
+});
+
 describe("isGroupChat (DM vs group gating)", () => {
 	test("private chats are not groups", () => {
 		const { ctx } = makeMockContext({ chatType: "private" });

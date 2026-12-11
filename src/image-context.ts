@@ -1,4 +1,5 @@
 import type { Context } from "grammy";
+import type { Message } from "grammy/types";
 import { describeImage } from "./ai/vision.ts";
 import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
 import { createChatProvider } from "./providers/index.ts";
@@ -27,11 +28,9 @@ export function imageDocumentMimeType(document?: {
 				: undefined;
 }
 
-export function getMessageImage(ctx: Context): ImageReference | undefined {
-	const message =
-		ctx.message?.photo?.length || imageDocumentMimeType(ctx.message?.document)
-			? ctx.message
-			: ctx.message?.reply_to_message;
+function imageFromMessage(
+	message: Pick<Message, "photo" | "document" | "message_id"> | undefined,
+): ImageReference | undefined {
 	const photo = message?.photo?.at(-1);
 	const mimeType = imageDocumentMimeType(message?.document);
 	if (message?.document && mimeType) {
@@ -47,6 +46,21 @@ export function getMessageImage(ctx: Context): ImageReference | undefined {
 				messageId: message.message_id,
 				dimensions: { width: photo.width, height: photo.height },
 			}
+		: undefined;
+}
+
+export function getMessageImage(ctx: Context): ImageReference | undefined {
+	const current = imageFromMessage(ctx.message);
+	if (current) return current;
+	const reply = ctx.message?.reply_to_message;
+	if (!reply || (reply.from && reply.from.id === ctx.me?.id)) return;
+	return imageFromMessage(reply);
+}
+
+export function getRepliedBotImage(ctx: Context): ImageReference | undefined {
+	const reply = ctx.message?.reply_to_message;
+	return reply?.from && reply.from.id === ctx.me?.id
+		? imageFromMessage(reply)
 		: undefined;
 }
 
