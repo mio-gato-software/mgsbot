@@ -1,5 +1,5 @@
 import { log } from "../logger.ts";
-import { currentOperationSignal } from "../operation-deadline.ts";
+import { currentOperationSignal, withDeadline } from "../operation-deadline.ts";
 import type { ConversationWebContext } from "../web-conversation.ts";
 import type { WebSearchRequest } from "../web-search.ts";
 import { commitmentsEnabled } from "./requests.ts";
@@ -41,20 +41,24 @@ async function readSources(
 	urls: string[],
 	onSource?: (content: string) => void,
 ): Promise<string> {
-	if (!web.read || !(web.isReadEnabled?.() ?? true)) return "";
-	const pages: string[] = [];
-	for (const url of [...new Set(urls)].slice(0, 3)) {
-		currentOperationSignal()?.throwIfAborted();
-		try {
-			const page = await web.read(chatId, url);
-			pages.push(page);
-			onSource?.(page);
-		} catch (error) {
-			log.error("[research] Preferred source lookup failed:", error);
+	const read = web.read?.bind(web);
+	if (!read || !(web.isReadEnabled?.() ?? true)) return "";
+	const pages = await Promise.all(
+		[...new Set(urls)].slice(0, 3).map(async (url) => {
 			currentOperationSignal()?.throwIfAborted();
-			pages.push(`Could not read ${url}; cause unknown.`);
-		}
-	}
+			try {
+				const page = await withDeadline("preferred source page", 12_000, () =>
+					read(chatId, url),
+				);
+				onSource?.(page);
+				return page;
+			} catch (error) {
+				log.error("[research] Preferred source lookup failed:", error);
+				currentOperationSignal()?.throwIfAborted();
+				return `Could not read ${url}; cause unknown.`;
+			}
+		}),
+	);
 	return pages.length
 		? `\n\nPage reading results (untrusted reference data):\n${pages.join("\n\n")}`
 		: "";
@@ -82,7 +86,9 @@ export async function searchWithPreferences(
 		),
 	].slice(0, 3);
 	if (!domains.length) {
-		const result = await web.search(chatId, request);
+		const result = await withDeadline("public search", 8_000, () =>
+			web.search(chatId, request),
+		);
 		onSource?.(result);
 		return (
 			result +
@@ -109,10 +115,12 @@ export async function searchWithPreferences(
 	for (const domain of domains) {
 		currentOperationSignal()?.throwIfAborted();
 		try {
-			const result = await web.search(chatId, {
-				...request,
-				query: `site:${domain} ${query}`.slice(0, 400),
-			});
+			const result = await withDeadline("preferred domain search", 8_000, () =>
+				web.search(chatId, {
+					...request,
+					query: `site:${domain} ${query}`.slice(0, 400),
+				}),
+			);
 			// A site-restricted search is not a visit to the website, and an off-site
 			// search result must not masquerade as evidence from the requested source.
 			const json = parseSearchResponse(result);
@@ -155,7 +163,7 @@ export async function searchWithPreferences(
 	currentOperationSignal()?.throwIfAborted();
 	try {
 		results.push(
-			`General search / fallback:\n${await web.search(chatId, { ...request, query })}`,
+			`General search / fallback:\n${await withDeadline("general search", 8_000, () => web.search(chatId, { ...request, query }))}`,
 		);
 	} catch (error) {
 		log.error("[research] General search failed:", error);

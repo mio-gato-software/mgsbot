@@ -8,6 +8,7 @@ import { log } from "../logger.ts";
 import { withChatLock } from "../memory/locks.ts";
 import { drainPromotionSpool } from "../memory/promotion.ts";
 import { addMessageToSensory, loadSensory } from "../memory/sensory.ts";
+import { withDeadline } from "../operation-deadline.ts";
 import { assembleSystemPrompt } from "../prompt/assemble.ts";
 import { buildPromptContext } from "../prompt/context.ts";
 import { retrieveMemoryContext } from "../prompt/retrieval.ts";
@@ -243,15 +244,20 @@ async function generateScheduledReport(
 		: undefined;
 	const evidence =
 		task.kind === "research"
-			? await searchWithPreferences(
-					services.web,
-					task.chatId,
-					{
-						query: `${task.searchQuery} Fecha actual ${localNow}`.slice(0, 400),
-						freshness: "pd",
-					},
-					task.domains,
-					onSource,
+			? await withDeadline("initial report search", 45_000, () =>
+					searchWithPreferences(
+						services.web,
+						task.chatId,
+						{
+							query: `${task.searchQuery} Fecha actual ${localNow}`.slice(
+								0,
+								400,
+							),
+							freshness: "pd",
+						},
+						task.domains,
+						onSource,
+					),
 				)
 			: "No web lookup needed; this is a personal reminder.";
 	const observations = [evidence.slice(0, 32000)];
@@ -347,15 +353,18 @@ export async function observeScheduledEvent(
 	task: ScheduledTask,
 	services = scheduledGenerationServices,
 ): Promise<BehaviorObservation> {
-	if (!task.searchQuery) throw new Error("Missing event search query");
+	const query = task.searchQuery;
+	if (!query) throw new Error("Missing event search query");
 	const checkedAt = services.now();
 	const evidence: string[] = [];
-	await searchWithPreferences(
-		services.web,
-		task.chatId,
-		{ query: task.searchQuery, freshness: "pd" },
-		task.domains,
-		(source) => evidence.push(source),
+	await withDeadline("event watch search", 45_000, () =>
+		searchWithPreferences(
+			services.web,
+			task.chatId,
+			{ query, freshness: "pd" },
+			task.domains,
+			(source) => evidence.push(source),
+		),
 	);
 	const persona = await services.assemble(
 		buildPromptContext({ relevantFacts: [], relevantEpisodes: [] }),

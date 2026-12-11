@@ -385,7 +385,23 @@ export async function generateWithWebSearch(
 							const key = pageKey(url);
 							let result = pages.get(key);
 							if (!result) {
-								result = guarded(() => readPage(id, url)).then(pageEvidence);
+								result = withDeadline(
+									"read one page",
+									Math.max(
+										1,
+										Math.min(
+											15_000,
+											timing.stepTimeoutMs / 2,
+											planningTime() / 2,
+										),
+									),
+									() => guarded(() => readPage(id, url)),
+								)
+									.then(pageEvidence)
+									.catch((error) => {
+										pages.delete(key);
+										throw error;
+									});
 								pages.set(key, result);
 							}
 							return result;
@@ -564,21 +580,19 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 							);
 						const read = web.read;
 						if (!read) throw new Error("Page reading disabled");
-						const results: string[] = [];
-						for (const url of [...new Set(lookup.request.urls)]) {
-							currentOperationSignal()?.throwIfAborted();
-							try {
-								const page = await read(input.chatId, url);
-								results.push(page);
-								input.onSource?.(page);
-							} catch (error) {
-								currentOperationSignal()?.throwIfAborted();
-								log.error("[research] Page reading failed:", error);
-								results.push(
-									`Page reading failed for ${url}; see service diagnostics.`,
-								);
-							}
-						}
+						const results = await Promise.all(
+							[...new Set(lookup.request.urls)].map(async (url) => {
+								try {
+									const page = await read(input.chatId, url);
+									input.onSource?.(page);
+									return page;
+								} catch (error) {
+									currentOperationSignal()?.throwIfAborted();
+									log.error("[research] Page reading failed:", error);
+									return `Page reading failed for ${url}; see service diagnostics.`;
+								}
+							}),
+						);
 						return results.join("\n\n");
 					},
 				);
