@@ -1276,6 +1276,49 @@ test("a report design can be inspected and saved in the same turn with direct us
 	]);
 });
 
+test("a missing layout keeps the current report and lets its author supply the reference", async () => {
+	await store.apply(input, plan([action()]));
+	const [original] = (await store.read()).tasks;
+	if (!original) throw new Error("Missing report");
+	const update =
+		"Reusa el mismo diseño de la planilla que te envié la semana pasada.";
+	const request = { ...input, text: update, messageId: 2 };
+	const reply = await handleCommitmentRequest(request, {
+		store,
+		now: () => now,
+		interpret: async () => plan([], { needsVisualDescription: true }),
+	});
+	expect(reply).toContain("volver a adjuntar la imagen");
+	expect((await store.read()).tasks).toEqual([original]);
+	expect((await store.read()).pending[0]?.text).toBe(update);
+
+	const caption = "Aquí está la referencia.";
+	const description =
+		"Encabezado verde, resultados a la izquierda y próximos juegos a la derecha";
+	await handleCommitmentRequest(
+		{ ...input, text: caption, messageId: 3, referenceImage: { description } },
+		{
+			store,
+			now: () => now,
+			interpret: async (_request, context) => {
+				expect(JSON.parse(context).pendingRequest).toBe(update);
+				return plan([
+					{
+						type: "update",
+						id: original.id,
+						evidence: caption,
+						format: { delivery: "image_only", description },
+					},
+				]);
+			},
+		},
+	);
+	expect((await store.read()).tasks[0]).toMatchObject({
+		reportImage: { delivery: "image_only", description },
+		schedule: original.schedule,
+	});
+});
+
 test.each(["Sí", "Así mismo", "Adelante con ese formato"])(
 	"the first affirmative response retains the pending proposal across reload: %s",
 	async (text) => {
