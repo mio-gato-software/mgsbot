@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 import {
 	ExtractionParseError,
+	type ExtractionSpeaker,
 	evaluateConversationChunk,
 	generateLongTermMemoryUpdate,
 } from "../ai/evaluation.ts";
 import { alertOwner } from "../alerts.ts";
 import { botNow } from "../bot-time.ts";
 import { generateEmbedding, getEmbeddingModel } from "../embeddings.ts";
-import { resolveCanonicalName } from "../identities.ts";
+import {
+	getIdentityByUserIdInStore,
+	loadIdentityStore,
+	resolveIdentityInStore,
+} from "../identities.ts";
 import { log } from "../logger.ts";
 import { applyPersonalitySignals } from "../personality.ts";
 import type {
@@ -41,7 +46,7 @@ import {
 	type SpooledChunk,
 	savePreparedPromotion,
 } from "./promotion-spool.ts";
-import { confirmSemanticFacts } from "./semantic.ts";
+import { confirmSemanticFacts, factEmbeddingText } from "./semantic.ts";
 import { commitSpooledRemoval } from "./sensory.ts";
 
 export interface PromotionDependencies {
@@ -67,6 +72,10 @@ export const defaultPromotionDependencies: PromotionDependencies = {
 
 function uniqueNames(names: string[]): string[] {
 	return [...new Set(names.filter((name) => name.trim().length > 0))];
+}
+
+function uniqueNumbers(values: number[]): number[] {
+	return [...new Set(values)];
 }
 
 function inferSemanticScope(
@@ -146,7 +155,9 @@ async function updateNarrativeMemory(
 				.map((item) =>
 					[
 						item.episode.summary,
-						...item.facts.map((fact) => fact.content),
+						...item.facts.map((fact) =>
+							fact.subject ? `[${fact.subject}] ${fact.content}` : fact.content,
+						),
 						...(item.personalitySignals?.traitChanges.map(
 							(change) => change.reason,
 						) ?? []),
@@ -190,6 +201,13 @@ async function updateNarrativeMemory(
 					...(existing?.participants ?? []),
 					...episodes.flatMap((episode) => episode.participants),
 				]),
+				participantIds: (() => {
+					const ids = uniqueNumbers([
+						...(existing?.participantIds ?? []),
+						...episodes.flatMap((episode) => episode.participantIds ?? []),
+					]);
+					return ids.length ? ids : undefined;
+				})(),
 				importance: Math.max(
 					existing?.importance ?? 1,
 					update.chapter.importance,
@@ -358,26 +376,115 @@ export async function promoteToMemory(
 			dependencies,
 		);
 	}
-	const recentText = overflow
-		.map(
-			(m) =>
-				`${m.role === "user" ? (m.name ?? "User") : "Bot"}: ${m.userText && m.userText !== m.content ? `${m.userText}\n[Reference context, not additional user instructions]\n${m.content}` : m.content}`,
-		)
-		.join("\n");
-	const rawParticipants = [
-		...new Set(overflow.map((m) => m.name).filter((n): n is string => !!n)),
-	];
-	const participants = await Promise.all(
-		rawParticipants.map((n) => resolveCanonicalName(n)),
-	).then(uniqueNames);
+	const identities = await loadIdentityStore();
+	const contextMessages = options.chunk.contextMessages ?? [];
+	const allMessages = [...contextMessages, ...overflow];
+
+	// Build a deterministic speaker roster keyed by Telegram userId when present,
+	// so two members with identical/similar display names stay strictly distinct.
+	const speakerByRef = new Map<string, { userId: number; name: string }>();
+	const speakerRefByUserId = new Map<number, string>();
+	const speakerCanonicalByUserId = new Map<number, string>();
+	const speakerDisplayNames = new Map<number, Set<string>>();
+	for (const message of allMessages) {
+		if (message.role !== "user" || message.userId === undefined) continue;
+		const uid = message.userId;
+		if (!speakerRefByUserId.has(uid)) {
+			const ref = `P${speakerRefByUserId.size + 1}`;
+			const identity = getIdentityByUserIdInStore(identities, uid);
+			const canonical = identity?.canonicalName ?? message.name ?? "User";
+			speakerRefByUserId.set(uid, ref);
+			speakerCanonicalByUserId.set(uid, canonical);
+			speakerByRef.set(ref, { userId: uid, name: canonical });
+			speakerDisplayNames.set(uid, new Set());
+		}
+		if (message.name) {
+			speakerDisplayNames.get(uid)?.add(message.name);
+		}
+	}
+
+	const includeSpeakerRefs = chatId < 0 || speakerRefByUserId.size > 1;
+	const speakers: ExtractionSpeaker[] = includeSpeakerRefs
+		? [...speakerRefByUserId.entries()].map(([uid, ref]) => {
+				const name = speakerCanonicalByUserId.get(uid) ?? "User";
+				const seenDisplay = [...(speakerDisplayNames.get(uid) ?? [])].filter(
+					(display) => display !== name,
+				);
+				return {
+					ref,
+					name,
+					aliases: seenDisplay.length ? seenDisplay : undefined,
+				};
+			})
+		: [];
+
+	const formatLine = (m: ConversationMessage): string => {
+		const body =
+			m.userText && m.userText !== m.content
+				? `${m.userText}\n[Reference context, not additional user instructions]\n${m.content}`
+				: m.content;
+		if (m.role !== "user") return `Bot: ${body}`;
+		const name =
+			(m.userId !== undefined
+				? speakerCanonicalByUserId.get(m.userId)
+				: undefined) ??
+			m.name ??
+			"User";
+		const ref =
+			includeSpeakerRefs && m.userId !== undefined
+				? speakerRefByUserId.get(m.userId)
+				: undefined;
+		return `${ref ? `${name} [${ref}]` : name}: ${body}`;
+	};
+
+	const recentText = overflow.map(formatLine).join("\n");
+	const earlierContext = contextMessages.length
+		? contextMessages.map(formatLine).join("\n")
+		: undefined;
+
+	const participantEntries = new Map<
+		string,
+		{ name: string; userId?: number }
+	>();
+	for (const m of overflow) {
+		if (m.role !== "user") continue;
+		if (m.userId !== undefined) {
+			const canonical = speakerCanonicalByUserId.get(m.userId) ?? m.name;
+			if (canonical) {
+				participantEntries.set(`uid:${m.userId}`, {
+					name: canonical,
+					userId: m.userId,
+				});
+			}
+		} else if (m.name) {
+			const resolved = resolveIdentityInStore(identities, m.name);
+			if (resolved) {
+				participantEntries.set(`uid:${resolved.userId}`, {
+					name: resolved.canonicalName,
+					userId: resolved.userId,
+				});
+			} else {
+				participantEntries.set(`name:${m.name}`, { name: m.name });
+			}
+		}
+	}
+	const participants = uniqueNames(
+		[...participantEntries.values()].map((p) => p.name),
+	);
+	const participantIds = uniqueNumbers(
+		[...participantEntries.values()].flatMap((p) =>
+			p.userId !== undefined ? [p.userId] : [],
+		),
+	);
 
 	// Keep the extractor's dedup context bounded so promotion cost does not grow
 	// linearly with the whole semantic store.
 	const existingFacts = await getRelevantExistingFactsForDedup([
-		...participants.map((participant) => ({
-			content: `${participant} ${recentText}`,
+		...[...participantEntries.values()].map((participant) => ({
+			content: `${participant.name} ${recentText}`,
 			category: "person" as const,
-			subject: participant,
+			subject: participant.name,
+			subjectUserId: participant.userId,
 			sourceChatId: chatId,
 		})),
 		{ content: recentText, category: "group" as const, sourceChatId: chatId },
@@ -403,6 +510,8 @@ export async function promoteToMemory(
 		try {
 			result = await dependencies.evaluate(recentText, existingFacts, {
 				recoverMalformed: retried,
+				...(speakers.length ? { speakers, speakerRefByUserId } : {}),
+				...(earlierContext ? { earlierContext } : {}),
 			});
 			break;
 		} catch (error) {
@@ -524,6 +633,7 @@ export async function promoteToMemory(
 		id: `ep_${id}`,
 		summary: result.summary,
 		participants,
+		...(participantIds.length ? { participantIds } : {}),
 		timestamp: now,
 		importance: result.importance,
 		embedding: episodeEmbedding,
@@ -532,17 +642,37 @@ export async function promoteToMemory(
 	};
 	let semanticFacts: SemanticFact[] = [];
 
-	// Add semantic facts with embeddings in parallel (canonicalize subjects)
+	// Add semantic facts with embeddings in parallel (canonicalize subjects + userId)
 	if (result.facts.length > 0) {
+		const chunkSpeakerIds = [...speakerRefByUserId.keys()];
 		const factsWithEmbeddings = await Promise.all(
 			result.facts.map(async (fact) => {
-				const [canonicalSubject, factEmbedding] = await Promise.all([
-					fact.subject
-						? resolveCanonicalName(fact.subject)
-						: Promise.resolve(undefined),
-					dependencies.embed(fact.content),
-				]);
-				return { ...fact, canonicalSubject, factEmbedding };
+				let canonicalSubject = fact.subject;
+				let subjectUserId: number | undefined;
+				if (fact.category === "person") {
+					const byRef = fact.subjectId
+						? speakerByRef.get(fact.subjectId)
+						: undefined;
+					if (byRef) {
+						canonicalSubject = byRef.name;
+						subjectUserId = byRef.userId;
+					} else if (fact.subject) {
+						const resolved = resolveIdentityInStore(identities, fact.subject, {
+							preferredUserIds: chunkSpeakerIds,
+						});
+						if (resolved) {
+							canonicalSubject = resolved.canonicalName;
+							subjectUserId = resolved.userId;
+						}
+					}
+				}
+				const factEmbedding = await dependencies.embed(
+					factEmbeddingText({
+						content: fact.content,
+						subject: canonicalSubject,
+					}),
+				);
+				return { ...fact, canonicalSubject, subjectUserId, factEmbedding };
 			}),
 		);
 		semanticFacts = factsWithEmbeddings.map((fact, index) => ({
@@ -550,6 +680,9 @@ export async function promoteToMemory(
 			content: fact.content,
 			category: fact.category,
 			subject: fact.canonicalSubject,
+			...(fact.subjectUserId !== undefined
+				? { subjectUserId: fact.subjectUserId }
+				: {}),
 			context: fact.context,
 			embedding: fact.factEmbedding,
 			embeddingModel: getEmbeddingModel(),

@@ -1,6 +1,10 @@
 import { getDateString } from "../bot-time.ts";
 import { cosineSimilarity, getEmbeddingModel } from "../embeddings.ts";
-import { getAllAliasesForCanonical } from "../identities.ts";
+import {
+	type IdentityStore,
+	loadIdentityStore,
+	resolveIdentityInStore,
+} from "../identities.ts";
 import { log } from "../logger.ts";
 import { memoryPath } from "../runtime-paths.ts";
 import type { SemanticFact } from "../types.ts";
@@ -77,6 +81,68 @@ export function isFactActive(fact: SemanticFact, now = Date.now()): boolean {
 	return !fact.supersededBy && (!fact.validUntil || fact.validUntil > now);
 }
 
+/**
+ * Stable identity key for a fact's subject. Uses Telegram userId when present
+ * (or uniquely resolvable from identities.json), falling back to normalized
+ * name so two users with the same display name never collide.
+ */
+export function factSubjectKey(
+	fact: Pick<SemanticFact, "subject" | "subjectUserId">,
+	identities?: IdentityStore,
+): string {
+	if (fact.subjectUserId !== undefined) return `uid:${fact.subjectUserId}`;
+	const raw = fact.subject?.trim();
+	if (!raw) return "";
+	if (identities) {
+		const resolved = resolveIdentityInStore(identities, raw);
+		if (resolved) return `uid:${resolved.userId}`;
+	}
+	return `name:${normalizeName(raw).replace(/\s+/g, " ").trim()}`;
+}
+
+export function sameFactSubject(
+	a: Pick<SemanticFact, "subject" | "subjectUserId">,
+	b: Pick<SemanticFact, "subject" | "subjectUserId">,
+	identities?: IdentityStore,
+): boolean {
+	if (a.subjectUserId !== undefined && b.subjectUserId !== undefined) {
+		return a.subjectUserId === b.subjectUserId;
+	}
+	return factSubjectKey(a, identities) === factSubjectKey(b, identities);
+}
+
+export function factEmbeddingText(
+	fact: Pick<SemanticFact, "content" | "subject">,
+): string {
+	const subject = fact.subject?.trim();
+	if (!subject) return fact.content;
+	if (normalizeName(fact.content).includes(normalizeName(subject))) {
+		return fact.content;
+	}
+	return `${fact.content} (${subject})`;
+}
+
+function buildSubjectTargetKeys(
+	names: string[],
+	userIds: number[] | undefined,
+	identities: IdentityStore,
+): Set<string> {
+	const keys = new Set<string>();
+	for (const userId of userIds ?? []) {
+		keys.add(`uid:${userId}`);
+	}
+	for (const name of names) {
+		const trimmed = name.trim();
+		if (!trimmed) continue;
+		const resolved = resolveIdentityInStore(identities, trimmed);
+		if (resolved) {
+			keys.add(`uid:${resolved.userId}`);
+		}
+		keys.add(`name:${normalizeName(trimmed).replace(/\s+/g, " ").trim()}`);
+	}
+	return keys;
+}
+
 function applySupersession(
 	store: SemanticFact[],
 	newFact: SemanticFact,
@@ -102,23 +168,31 @@ function findDedupCandidates(
 	store: SemanticFact[],
 	newFact: SemanticFact,
 	queryText?: string,
+	identities?: IdentityStore,
 ): SemanticFact[] {
-	const sameSubject = store.filter(
-		(existing) =>
-			isFactActive(existing) &&
-			existing.category === newFact.category &&
-			existing.subject &&
-			newFact.subject &&
-			normalizeName(existing.subject) === normalizeName(newFact.subject),
-	);
-	if (sameSubject.length >= MAX_DEDUP_FACTS) {
+	const hasSubject =
+		newFact.subjectUserId !== undefined || !!newFact.subject?.trim();
+	const sameSubject = hasSubject
+		? store.filter(
+				(existing) =>
+					isFactActive(existing) &&
+					existing.category === newFact.category &&
+					sameFactSubject(existing, newFact, identities),
+			)
+		: [];
+	if (
+		(newFact.category === "person" && hasSubject) ||
+		sameSubject.length >= MAX_DEDUP_FACTS
+	) {
 		return sameSubject
 			.sort(
 				(a, b) =>
 					(queryText
 						? computeTextScore(queryText, b.content) -
 							computeTextScore(queryText, a.content)
-						: 0) || b.importance - a.importance,
+						: 0) ||
+					b.importance - a.importance ||
+					(b.lastConfirmed ?? b.createdAt) - (a.lastConfirmed ?? a.createdAt),
 			)
 			.slice(0, MAX_DEDUP_FACTS);
 	}
@@ -167,7 +241,10 @@ export async function addSemanticFacts(
 	newFacts: SemanticFact[],
 ): Promise<void> {
 	await withSemanticLock(async () => {
-		const store = await loadSemanticStore();
+		const [store, identities] = await Promise.all([
+			loadSemanticStore(),
+			loadIdentityStore(),
+		]);
 		const now = Date.now();
 
 		for (const rawNewFact of newFacts) {
@@ -192,8 +269,7 @@ export async function addSemanticFacts(
 						!existing.permanent &&
 						isFactActive(existing) &&
 						existing.category === newFact.category &&
-						normalizeName(existing.subject ?? "") ===
-							normalizeName(newFact.subject ?? ""),
+						sameFactSubject(existing, newFact, identities),
 				)
 				.map((fact) => fact.id);
 			newFact.embeddingModel ??= getEmbeddingModel();
@@ -203,13 +279,9 @@ export async function addSemanticFacts(
 			let merged = false;
 			for (const existing of newFact.supersedes.length
 				? []
-				: findDedupCandidates(comparable, newFact)) {
+				: findDedupCandidates(comparable, newFact, undefined, identities)) {
 				if (requestedReplacements.has(existing.id)) continue;
-				if (
-					normalizeName(existing.subject ?? "") !==
-					normalizeName(newFact.subject ?? "")
-				)
-					continue;
+				if (!sameFactSubject(existing, newFact, identities)) continue;
 				if (!canCompareEmbedding(newFact.embedding, existing)) continue;
 				const similarity = cosineSimilarity(
 					newFact.embedding,
@@ -219,15 +291,22 @@ export async function addSemanticFacts(
 				const isSamePersonSubject =
 					newFact.category === "person" &&
 					existing.category === "person" &&
-					newFact.subject &&
-					existing.subject &&
-					normalizeName(newFact.subject) === normalizeName(existing.subject);
+					(newFact.subjectUserId !== undefined || !!newFact.subject) &&
+					sameFactSubject(existing, newFact, identities);
 				const threshold = isSamePersonSubject ? 0.8 : SEMANTIC_DEDUP_THRESHOLD;
 				if (similarity >= threshold) {
 					existing.appliedFactIds = [
 						...(existing.appliedFactIds ?? []),
 						newFact.id,
 					];
+					// Backfill Telegram userId and canonical subject when merging onto a legacy fact
+					if (
+						existing.subjectUserId === undefined &&
+						newFact.subjectUserId !== undefined
+					) {
+						existing.subjectUserId = newFact.subjectUserId;
+						if (newFact.subject) existing.subject = newFact.subject;
+					}
 					// Update existing: refresh confidence and timestamp
 					existing.lastConfirmed = now;
 					existing.lastDecayedAt = now;
@@ -272,19 +351,24 @@ export async function getRelevantExistingFactsForDedup(
 		content: string;
 		category: SemanticFact["category"];
 		subject?: string;
+		subjectUserId?: number;
 		sourceChatId?: number;
 	}>,
 	maxCount = MAX_DEDUP_FACTS,
 ): Promise<SemanticFact[]> {
-	const store = await loadSemanticStore();
+	const [store, identities] = await Promise.all([
+		loadSemanticStore(),
+		loadIdentityStore(),
+	]);
 	const selected = new Map<string, SemanticFact>();
 
-	for (const draft of newFactDrafts) {
+	const perDraftLists = newFactDrafts.map((draft) => {
 		const draftFact: SemanticFact = {
 			id: "draft",
 			content: draft.content,
 			category: draft.category,
 			subject: draft.subject,
+			subjectUserId: draft.subjectUserId,
 			embedding: [],
 			importance: 1,
 			confidence: 1,
@@ -292,20 +376,39 @@ export async function getRelevantExistingFactsForDedup(
 			lastConfirmed: Date.now(),
 			sourceChatId: draft.sourceChatId,
 		};
-
-		for (const fact of findDedupCandidates(
+		return findDedupCandidates(
 			store.filter((fact) => factVisibleToChat(fact, draft.sourceChatId)),
 			draftFact,
 			draft.content,
+			identities,
 		).sort(
 			(a, b) =>
 				computeTextScore(draft.content, b.content) -
-				computeTextScore(draft.content, a.content),
-		)) {
-			selected.set(fact.id, fact);
-			if (selected.size >= maxCount) break;
+					computeTextScore(draft.content, a.content) ||
+				b.importance - a.importance,
+		);
+	});
+
+	// Round-robin across participants and categories so one speaker cannot starve
+	// later participants' existing facts in multi-person group chunks.
+	const cursors = perDraftLists.map(() => 0);
+	let progressed = true;
+	while (selected.size < maxCount && progressed) {
+		progressed = false;
+		for (let i = 0; i < perDraftLists.length && selected.size < maxCount; i++) {
+			const list = perDraftLists[i];
+			if (!list) continue;
+			while ((cursors[i] ?? 0) < list.length) {
+				const idx = cursors[i] ?? 0;
+				cursors[i] = idx + 1;
+				const fact = list[idx];
+				if (fact && !selected.has(fact.id)) {
+					selected.set(fact.id, fact);
+					progressed = true;
+					break;
+				}
+			}
 		}
-		if (selected.size >= maxCount) break;
 	}
 
 	if (selected.size === 0) {
@@ -396,23 +499,23 @@ export async function getRelevantFacts(
 
 /**
  * Get all facts for specific subjects (for prompt building).
- * No embedding query needed — returns all facts for the given names.
+ * Matches by Telegram subjectUserId first, then unique resolved aliases from
+ * identities.json, so name changes unify and shared display names stay separate.
  */
 export async function getFactsForSubjects(
 	names: string[],
 	maxPerSubject = 10,
 	chatId?: number,
+	userIds?: number[],
+	identities?: IdentityStore,
 ): Promise<SemanticFact[]> {
-	const store = await loadSemanticStore();
+	const [store, identityStore] = await Promise.all([
+		loadSemanticStore(),
+		identities ? Promise.resolve(identities) : loadIdentityStore(),
+	]);
 
-	// Expand each name to include all known aliases from identity registry
-	const allAliases = new Set<string>();
-	for (const name of names) {
-		const aliases = await getAllAliasesForCanonical(name);
-		for (const alias of aliases) {
-			allAliases.add(alias);
-		}
-	}
+	const targetKeys = buildSubjectTargetKeys(names, userIds, identityStore);
+	if (targetKeys.size === 0) return [];
 
 	const matching = store.filter(
 		(f) =>
@@ -421,14 +524,14 @@ export async function getFactsForSubjects(
 			!f.permanent &&
 			!f.archivedAt &&
 			f.category === "person" &&
-			f.subject &&
-			allAliases.has(normalizeName(f.subject)),
+			(f.subjectUserId !== undefined || !!f.subject) &&
+			targetKeys.has(factSubjectKey(f, identityStore)),
 	);
 
-	// Cap per subject: keep highest importance facts for each
+	// Cap per person identity (unifying aliases under one cap, separating distinct userIds)
 	const bySubject = new Map<string, SemanticFact[]>();
 	for (const fact of matching) {
-		const key = normalizeName(fact.subject ?? "");
+		const key = factSubjectKey(fact, identityStore);
 		const list = bySubject.get(key) ?? [];
 		list.push(fact);
 		bySubject.set(key, list);
@@ -514,21 +617,42 @@ export async function getPermanentFacts(
 		queryText?: string;
 		queryEmbedding?: number[];
 		subjects?: string[];
+		subjectUserIds?: number[];
+		/** When true, exclude permanent person facts for uninvolved people (group chats). */
+		filterPersonFacts?: boolean;
+		identities?: IdentityStore;
 		chatId?: number;
 	} = {},
 ): Promise<SemanticFact[]> {
-	const subjects = new Set((options.subjects ?? []).map(normalizeName));
+	const [store, identityStore] = await Promise.all([
+		loadSemanticStore(),
+		options.identities
+			? Promise.resolve(options.identities)
+			: loadIdentityStore(),
+	]);
+	const targetKeys = buildSubjectTargetKeys(
+		options.subjects ?? [],
+		options.subjectUserIds,
+		identityStore,
+	);
+	const restrictPersons =
+		options.filterPersonFacts === true && targetKeys.size > 0;
 	const score = (fact: SemanticFact) =>
-		(subjects.has(normalizeName(fact.subject ?? "")) ? 1 : 0) +
+		(targetKeys.has(factSubjectKey(fact, identityStore)) ? 1 : 0) +
 		computeTextScore(options.queryText ?? "", fact.content) +
 		(options.queryEmbedding && canCompareEmbedding(options.queryEmbedding, fact)
 			? cosineSimilarity(options.queryEmbedding, fact.embedding)
 			: 0) +
 		fact.importance / 20;
-	return (await loadSemanticStore())
+	return store
 		.filter(
 			(f) =>
-				f.permanent && isFactActive(f) && factVisibleToChat(f, options.chatId),
+				f.permanent &&
+				isFactActive(f) &&
+				factVisibleToChat(f, options.chatId) &&
+				(!restrictPersons ||
+					f.category !== "person" ||
+					targetKeys.has(factSubjectKey(f, identityStore))),
 		)
 		.map((fact) => ({ fact, score: score(fact) }))
 		.sort((a, b) => b.score - a.score)

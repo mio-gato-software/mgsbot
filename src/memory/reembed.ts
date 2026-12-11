@@ -14,7 +14,11 @@ import type { SemanticFact, WorkingMemory } from "../types.ts";
 import { atomicWriteFile, isFileNotFound } from "../utils.ts";
 import { EPISODES_DIR } from "./episodes.ts";
 import { episodesSchema, factsSchema } from "./schemas.ts";
-import { SEMANTIC_PATH, saveSemanticStore } from "./semantic.ts";
+import {
+	factEmbeddingText,
+	SEMANTIC_PATH,
+	saveSemanticStore,
+} from "./semantic.ts";
 import { readStore, writeStore } from "./storage.ts";
 
 export const EMBEDDING_CONFIG_PATH = memoryPath("embedding-config.json");
@@ -235,7 +239,7 @@ export async function reembedStaleMemory(options?: {
 			!itemNeedsReembed(fact, current, treatUnknownAsStale)
 		)
 			continue;
-		fact.embedding = await embed(fact.content);
+		fact.embedding = await embed(factEmbeddingText(fact));
 		fact.embeddingModel = current.model;
 		fact.embeddingDim = fact.embedding.length;
 		factCount++;

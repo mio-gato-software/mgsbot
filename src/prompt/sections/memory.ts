@@ -1,4 +1,10 @@
+import {
+	getIdentityByUserIdInStore,
+	type IdentityStore,
+	resolveIdentityInStore,
+} from "../../identities.ts";
 import { normalizeName } from "../../memory/queries.ts";
+import { factSubjectKey } from "../../memory/semantic.ts";
 import type { SemanticFact } from "../../types.ts";
 import type { PromptContext, PromptSection } from "../types.ts";
 
@@ -23,24 +29,87 @@ function formatFactAge(fact: SemanticFact): string {
 
 function groupBySubject(
 	facts: SemanticFact[],
+	identities?: IdentityStore,
 ): Array<{ displayName: string; facts: SemanticFact[] }> {
 	const grouped = new Map<string, SemanticFact[]>();
 	const displayNames = new Map<string, string>();
+	const userIds = new Map<string, number>();
+
 	for (const fact of facts) {
 		const subject = fact.subject ?? "Unknown";
-		const key = normalizeName(subject);
+		const key = factSubjectKey(fact, identities) || "name:unknown";
 		const existing = grouped.get(key) ?? [];
 		existing.push(fact);
 		grouped.set(key, existing);
+
+		if (key.startsWith("uid:")) {
+			const uid = Number.parseInt(key.slice(4), 10);
+			if (Number.isFinite(uid)) {
+				userIds.set(key, uid);
+				const identity = identities
+					? getIdentityByUserIdInStore(identities, uid)
+					: undefined;
+				if (identity?.canonicalName) {
+					displayNames.set(key, identity.canonicalName);
+					continue;
+				}
+			}
+		}
+
 		const currentDisplay = displayNames.get(key) ?? "";
 		if (subject.length > currentDisplay.length) {
 			displayNames.set(key, subject);
 		}
 	}
-	return Array.from(grouped, ([key, facts]) => ({
-		displayName: displayNames.get(key) ?? key,
-		facts,
-	}));
+
+	// If two distinct people share the same display name, disambiguate headings
+	// using @username (or user id) so the model never merges them.
+	const nameCounts = new Map<string, number>();
+	for (const name of displayNames.values()) {
+		const norm = normalizeName(name).trim();
+		nameCounts.set(norm, (nameCounts.get(norm) ?? 0) + 1);
+	}
+
+	return Array.from(grouped, ([key, groupFacts]) => {
+		const baseName = displayNames.get(key) ?? key;
+		const norm = normalizeName(baseName).trim();
+		let displayName = baseName;
+		if ((nameCounts.get(norm) ?? 0) > 1) {
+			const uid = userIds.get(key);
+			const identity =
+				uid !== undefined && identities
+					? getIdentityByUserIdInStore(identities, uid)
+					: undefined;
+			if (identity?.username) {
+				displayName = `${baseName} (@${identity.username})`;
+			} else if (uid !== undefined) {
+				displayName = `${baseName} (member #${uid})`;
+			}
+		}
+		return { displayName, facts: groupFacts };
+	});
+}
+
+function buildActiveSubjectKeys(ctx: PromptContext): Set<string> | null {
+	const names = [...(ctx.activeNames ?? []), ...(ctx.mentionedNames ?? [])];
+	const userIds = [
+		...(ctx.activeUserIds ?? []),
+		...(ctx.mentionedUserIds ?? []),
+	];
+	if (names.length === 0 && userIds.length === 0) return null;
+
+	const keys = new Set<string>();
+	for (const uid of userIds) keys.add(`uid:${uid}`);
+	for (const name of names) {
+		const trimmed = name.trim();
+		if (!trimmed) continue;
+		if (ctx.identities) {
+			const resolved = resolveIdentityInStore(ctx.identities, trimmed);
+			if (resolved) keys.add(`uid:${resolved.userId}`);
+		}
+		keys.add(`name:${normalizeName(trimmed).replace(/\s+/g, " ").trim()}`);
+	}
+	return keys;
 }
 
 export const memoryEpisodes: PromptSection = {
@@ -48,7 +117,12 @@ export const memoryEpisodes: PromptSection = {
 	render(ctx: PromptContext) {
 		if (ctx.relevantEpisodes.length === 0) return null;
 		const episodesText = ctx.relevantEpisodes
-			.map((e) => `- [${formatTimeAgo(e.timestamp)}] ${e.summary}`)
+			.map((e) => {
+				const who = e.participants.length
+					? ` (${e.participants.join(", ")})`
+					: "";
+				return `- [${formatTimeAgo(e.timestamp)}]${who} ${e.summary}`;
+			})
 			.join("\n");
 		return `## Recent memories\nEpisodes from past conversations:\n${episodesText}`;
 	},
@@ -111,7 +185,10 @@ export const memoryPermanentPersons: PromptSection = {
 
 		let section =
 			"## Core facts about people\nThese are permanent biographical facts you must NEVER forget.";
-		for (const { displayName, facts } of groupBySubject(personPermanent)) {
+		for (const { displayName, facts } of groupBySubject(
+			personPermanent,
+			ctx.identities,
+		)) {
 			section += `\n### ${displayName}`;
 			for (const fact of facts) {
 				section += `\n  - ${fact.content}`;
@@ -142,24 +219,22 @@ export const memoryPersons: PromptSection = {
 		);
 		if (personFacts.length === 0) return null;
 
-		const relevantNames = [
-			...(ctx.activeNames ?? []),
-			...(ctx.mentionedNames ?? []),
-		];
-		const filtered = relevantNames.length
-			? (() => {
-					const activeNormalized = new Set(relevantNames.map(normalizeName));
-					return personFacts.filter(
-						(f) => f.subject && activeNormalized.has(normalizeName(f.subject)),
-					);
-				})()
+		const activeKeys = buildActiveSubjectKeys(ctx);
+		const filtered = activeKeys
+			? personFacts.filter((f) => {
+					const key = factSubjectKey(f, ctx.identities);
+					return !!key && activeKeys.has(key);
+				})
 			: personFacts;
 
 		if (filtered.length === 0) return null;
 
 		let section =
 			"## What you know about the members\nThis information is CONTEXT, not a script. Each fact is annotated with when you heard it — treat older items skeptically (a plan or activity from days ago is likely no longer current). Only mention a fact if it comes up NATURALLY in the conversation. NEVER force a mention. If the topic has no connection to what you know, don't bring it up.";
-		for (const { displayName, facts } of groupBySubject(filtered)) {
+		for (const { displayName, facts } of groupBySubject(
+			filtered,
+			ctx.identities,
+		)) {
 			section += `\n### ${displayName}`;
 			for (const fact of facts) {
 				section += `\n  - ${fact.content}${formatFactAge(fact)}`;

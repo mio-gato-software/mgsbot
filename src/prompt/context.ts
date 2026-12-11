@@ -1,6 +1,7 @@
 import { type BotRules, loadBotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
 import type { MentionType } from "../handlers.ts";
+import type { IdentityStore } from "../identities.ts";
 import type {
 	Episode,
 	MemoryChapter,
@@ -8,7 +9,7 @@ import type {
 	SemanticFact,
 } from "../types.ts";
 import { resolveModeFlags } from "./modes.ts";
-import type { PromptContext } from "./types.ts";
+import type { PromptContext, PromptSpeaker } from "./types.ts";
 
 export interface PromptContextInput {
 	relevantEpisodes: Episode[];
@@ -19,7 +20,12 @@ export interface PromptContextInput {
 	botRules?: BotRules;
 	characterPreferences?: CharacterPreferencePromptContext;
 	activeNames?: string[];
+	activeUserIds?: number[];
 	mentionedNames?: string[];
+	mentionedUserIds?: number[];
+	identities?: IdentityStore;
+	currentSpeaker?: PromptSpeaker;
+	groupParticipants?: PromptSpeaker[];
 	mentionType?: MentionType;
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
@@ -41,7 +47,12 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		botRules: input.botRules ?? loadBotRules(),
 		characterPreferences: input.characterPreferences,
 		activeNames: input.activeNames,
+		activeUserIds: input.activeUserIds,
 		mentionedNames: input.mentionedNames,
+		mentionedUserIds: input.mentionedUserIds,
+		identities: input.identities,
+		currentSpeaker: input.currentSpeaker,
+		groupParticipants: input.groupParticipants,
 		mentionType: input.mentionType,
 		groupAutoReply: input.groupAutoReply === true,
 		groupContinuation: input.groupContinuation === true,

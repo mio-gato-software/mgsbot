@@ -127,6 +127,10 @@ export function validatePromotionResult(
 			...f,
 			content: f.content.trim(),
 			subject: typeof f.subject === "string" ? f.subject.trim() : undefined,
+			subjectId:
+				typeof f.subjectId === "string" && f.subjectId.trim()
+					? f.subjectId.trim()
+					: undefined,
 			context: typeof f.context === "string" ? f.context.trim() : undefined,
 			importance:
 				typeof f.importance === "number" && Number.isFinite(f.importance)
@@ -183,24 +187,64 @@ export function validatePromotionResult(
 	};
 }
 
+export interface ExtractionSpeaker {
+	ref: string;
+	name: string;
+	aliases?: string[];
+}
+
 export async function evaluateConversationChunk(
 	recentMessages: string,
 	existingFacts: Pick<
 		SemanticFact,
-		"id" | "subject" | "category" | "content"
+		"id" | "subject" | "subjectUserId" | "category" | "content"
 	>[] = [],
-	options: { recoverMalformed?: boolean } = {},
+	options: {
+		recoverMalformed?: boolean;
+		speakers?: ExtractionSpeaker[];
+		speakerRefByUserId?: ReadonlyMap<number, string>;
+		earlierContext?: string;
+	} = {},
 ): Promise<PromotionResult> {
 	const factIds = new Map(
 		existingFacts.map((fact, index) => [`F${index + 1}`, fact.id]),
 	);
+	let speakersSection = "";
+	if (options.speakers?.length) {
+		const speakerLines = options.speakers
+			.map((speaker) => {
+				const aliasNote = speaker.aliases?.length
+					? ` (also seen as: ${speaker.aliases.join(", ")})`
+					: "";
+				return `- ${speaker.ref}: ${speaker.name}${aliasNote}`;
+			})
+			.join("\n");
+		speakersSection = `
+SPEAKERS IN THIS CONVERSATION:
+${speakerLines}
+
+SPEAKER ATTRIBUTION RULES:
+- Each speaker ref (P1, P2, ...) identifies a distinct person, even if two speakers have similar or identical display names.
+- For category "person": set "subjectId" to the matching speaker ref (e.g. "P1") ONLY when the fact is about one of the listed speakers, and set "subject" to their listed name.
+- If a fact is about someone NOT in the speaker list (e.g. a relative, friend, or non-member mentioned in conversation), omit "subjectId" and use a clear descriptive "subject" (e.g. "Ana's cousin Luis").
+- Never attribute a statement from a quoted/replied-to person or a forwarded message to the person who replied to or forwarded it.
+`;
+	}
 	let contextSection = "";
 	if (existingFacts.length) {
 		const existingFactSummary = existingFacts
-			.map(
-				(fact, index) =>
-					`- (F${index + 1}) [${fact.subject || fact.category}] ${fact.content}`,
-			)
+			.map((fact, index) => {
+				const ref =
+					fact.subjectUserId !== undefined
+						? options.speakerRefByUserId?.get(fact.subjectUserId)
+						: undefined;
+				const label = fact.subject
+					? ref
+						? `${fact.subject} / ${ref}`
+						: fact.subject
+					: fact.category;
+				return `- (F${index + 1}) [${label}] ${fact.content}`;
+			})
 			.join("\n");
 		contextSection = `
 FACTS ALREADY SAVED (do NOT duplicate):
@@ -214,6 +258,13 @@ ${existingFactSummary}
 `;
 	}
 
+	const earlierContextBlock = options.earlierContext?.trim()
+		? `Earlier context (READ-ONLY — use ONLY to understand pronouns, replies, or ongoing threads below; do NOT extract facts, confirmations, or personality signals from this block):
+${options.earlierContext.trim()}
+
+`
+		: "";
+
 	const systemPrompt =
 		"You are an assistant that extracts important information from conversations. Respond ONLY with valid JSON, no additional text." +
 		(options.recoverMalformed
@@ -222,7 +273,7 @@ ${existingFactSummary}
 
 	const userMessage = `Analyze this conversation and extract:
 
-1. **Episode summary**: A brief sentence describing what the conversation was about. For news/web discussions, preserve only the personal interaction or a durable interest the user expressed, not article details, headlines, statistics, or a news digest. Temporary web context has its own expiring cache.
+1. **Episode summary**: A brief sentence describing what the conversation was about, explicitly naming who did or said what. For news/web discussions, preserve only the personal interaction or a durable interest the user expressed, not article details, headlines, statistics, or a news digest. Temporary web context has its own expiring cache.
 2. **Importance**: 1-5 (5 = very important to the people or relationship). A major world event is not automatically an important personal episode. News-only exchanges with no lasting personal significance should be 1.
 3. **Facts about the PEOPLE**: Extract ONLY data about the people who participate in the conversation. Do NOT save general knowledge, encyclopedic data, or information about topics that were discussed (e.g., if they talk about South Korea, do NOT save facts about Korea; if they talk about a movie, do NOT save the plot).
    What TO save:
@@ -231,23 +282,24 @@ ${existingFactSummary}
    - Personal plans, goals, future events
    - Relationships between the people in the chat
    - Habits, routines, personal experiences they share
-   - Interests or topics they're passionate about (e.g., "Juan is interested in demographics", NOT "Korea's population will drop")
+   - Interests or topics they're passionate about (e.g., "Juan Pérez is interested in demographics", NOT "Korea's population will drop")
    What NOT to save:
    - World data, news, statistics, encyclopedic information
    - Content of videos, articles, or shared links
    - General information you can look up online
    - **Ephemeral / in-progress state** (e.g., "is on a 4-hour trip right now", "is at the gym", "is in a meeting", "just woke up", "is eating lunch", "is driving home"). These are momentary statuses that expire within hours and become misleading once stored as facts. They belong in the episode summary (which is dated), NOT in facts.
    - Short-lived plans whose timeframe has likely already passed by the time you might recall this fact (e.g., "going out for fried chicken tonight"). Capture them in the summary, not as facts.
-   Categories:
-   - category "person": durable trait/preference/relationship of a specific person (include "subject" with the FULL NAME as it appears in the messages, e.g., "Juan Pérez", NOT just "Juan"). NOT for what they're doing right now.
+   Categories & phrasing:
+   - ALWAYS write "content" in **third person**, naming the person explicitly (e.g., "Juan Pérez works as a dentist", NEVER "I work as a dentist", "My wife is...", or subjectless fragments like "Works as a dentist").
+   - category "person": durable trait/preference/relationship of a specific person (include "subject" with the FULL NAME as listed, e.g., "Juan Pérez", NOT just "Juan", and "subjectId" when the person is in the speaker list). NOT for what they're doing right now.
    - category "group": group dynamic or rule of interaction between participants
    - category "rule": rule or boundary established in the relationship
-   - category "event": future PERSONAL event or plan worth remembering for days/weeks (NOT today's lunch, NOT a trip happening right now). For an event, "content" must include the date/timeframe so the fact is interpretable later.
+   - category "event": future PERSONAL event or plan worth remembering for days/weeks (NOT today's lunch, NOT a trip happening right now). For an event, "content" MUST name the person(s) involved AND include the date/timeframe so the fact is interpretable later.
 4. **Permanence**: If a fact is a FUNDAMENTAL and IMMUTABLE biographical datum about a person, mark it as "permanent": true.
-   Examples of permanent facts:
-   - Place of birth ("Born in Neyba")
-   - Family members and their names ("My daughter is Elianny", "My wife is Anny")
-   - Marriage date, birth of children ("I got married in 2006")
+   Examples of permanent facts (always in third person naming the person):
+   - Place of birth ("Juan Pérez was born in Valparaíso")
+   - Family members and their names ("Juan Pérez's daughter is Sofía", "Juan Pérez's wife is Laura")
+   - Marriage date, birth of children ("Juan Pérez got married in 2012")
    - Country of origin, nationality
    - Real full name
    Examples of facts that are NOT permanent:
@@ -256,7 +308,7 @@ ${existingFactSummary}
    - Future plans
    - Mood, opinions
    Be VERY selective: only data that will NEVER change in the person's life.
-5. **Supersession**: If a new fact replaces or contradicts an older mutable saved fact, set "supersedes" to the old fact id(s). If unsure, leave it empty.
+5. **Supersession**: If a new fact replaces or contradicts an older mutable saved fact for the SAME person, set "supersedes" to the old fact id(s). If unsure, leave it empty.
 6. **Confirmations**: Return "confirmedFacts": [{"id": "saved fact id", "evidence": "verbatim user quote"}] for explicit user reconfirmations; otherwise []. A quote must be at least 8 characters after trimming and affirm the fact, not ask about it or contradict it. Omit any confirmation without a qualifying quote. Extract facts only from user-provided evidence, never from the bot repeating its memories.
 7. **Personality signals**: Extract only clear feedback or treatment DIRECTED AT THE BOT by a user that supports a lasting adjustment. Include "directToBot": true and "evidence": an exact verbatim user quote (at least 8 characters). Other people's affection, jokes or opinions toward each other are NOT evidence about the bot. The bot's own replies and quoted bot text are NEVER evidence. Do not infer growth just because a conversation was funny or pleasant. Most chunks should have no signals. Explicit requests for less humor/teasing, more restraint, patience or directness can justify negative as well as positive deltas. A temporary serious topic alone is not personality change. Do not manufacture balance or changes.
 ${process.env.ENABLE_ADAPTIVE_PERSONALITY === "false" ? "Adaptive personality is disabled: return no traitChanges." : ""}
@@ -265,13 +317,13 @@ ${getTraitDefinitionsForPrompt()}
 
 If the conversation shows no clear signals, leave traitChanges empty.
 Each delta must be between -0.15 and +0.15.
-${contextSection}
+${speakersSection}${contextSection}
 Respond ONLY with JSON:
-{"summary": "brief summary", "importance": 1-5, "confirmedFacts": [], "facts": [{"content": "fact about the PERSON", "category": "person|group|rule|event", "subject": "name (only if person)", "context": "why it matters", "importance": 1-5, "permanent": false, "supersedes": []}], "personalitySignals": {"traitChanges": [{"trait": "warmth", "delta": 0.1, "reason": "reason for the change", "directToBot": true, "evidence": "exact user quote addressed to the bot"}]}}
+{"summary": "brief summary", "importance": 1-5, "confirmedFacts": [], "facts": [{"content": "third-person fact naming the PERSON", "category": "person|group|rule|event", "subject": "name (only if person)", "subjectId": "speaker ref like P1 (only if person is a listed speaker)", "context": "why it matters", "importance": 1-5, "permanent": false, "supersedes": []}], "personalitySignals": {"traitChanges": [{"trait": "warmth", "delta": 0.1, "reason": "reason for the change", "directToBot": true, "evidence": "exact user quote addressed to the bot"}]}}
 
 If there's nothing personally relevant: {"summary": "casual conversation", "importance": 1, "facts": [], "personalitySignals": {"traitChanges": []}}
 
-Conversation:
+${earlierContextBlock}Conversation:
 ${recentMessages}`;
 
 	const { text, model } = await generateBackgroundResponseWithModel(

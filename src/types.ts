@@ -47,6 +47,8 @@ export interface SensoryBuffer {
 	schemaVersion?: number; // absent in legacy files; stamped on save
 	chatId: number;
 	messages: ConversationMessage[]; // max 10, FIFO
+	/** Last 2–3 messages from the previous overflow, kept as read-only context for group splits. */
+	lastPromotedTail?: ConversationMessage[];
 	lastActivity: number;
 	messageCountSincePromotion: number;
 	allowPhotoRequest?: boolean;
@@ -60,6 +62,7 @@ export interface Episode {
 	id: string;
 	summary: string; // 1-2 sentences
 	participants: string[];
+	participantIds?: number[];
 	timestamp: number;
 	importance: number; // 1-5
 	embedding: number[]; // 768-dim vector
@@ -92,6 +95,7 @@ export interface MemoryChapter {
 	title: string;
 	summary: string; // compact narrative of the month
 	participants: string[];
+	participantIds?: number[];
 	importance: number; // 1-5
 	episodeIds: string[];
 	updatedAt: number;
@@ -103,6 +107,7 @@ export interface SemanticFact {
 	content: string; // atomic fact
 	category: "person" | "group" | "rule" | "event";
 	subject?: string; // person name (if category="person")
+	subjectUserId?: number; // Telegram userId when resolved to a known chat participant
 	context?: string; // why it matters
 	embedding: number[]; // 768-dim vector
 	embeddingModel?: string;
@@ -211,6 +216,7 @@ export interface PromotionResult {
 		content: string;
 		category: "person" | "group" | "rule" | "event";
 		subject?: string;
+		subjectId?: string;
 		context?: string;
 		importance: number;
 		permanent?: boolean;

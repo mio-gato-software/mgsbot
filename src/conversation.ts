@@ -42,6 +42,7 @@ import {
 	checkAndCancelResolvedFollowUps,
 	detectAndStoreFollowUps,
 } from "./follow-ups.ts";
+import { wrapForwardedContent } from "./handlers/routing.ts";
 import { registerIdentity } from "./identities.ts";
 import {
 	formatImageDimensions,
@@ -275,6 +276,7 @@ export async function processConversation(
 		// Register identity for this user
 		const { userId, username } = getUserInfo(ctx);
 		const directUserText = ownTurnText(ctx, options.directUserText);
+		const storedUserContent = wrapForwardedContent(ctx, userName, userContent);
 		if (userId) {
 			await registerIdentity(userId, userName, username);
 		}
@@ -296,7 +298,7 @@ export async function processConversation(
 					role: "user",
 					name: userName,
 					userId,
-					content: userContent,
+					content: storedUserContent,
 					userText: directUserText,
 					userTextVerified: directUserText === undefined ? undefined : true,
 					timestamp: Date.now(),
@@ -307,7 +309,7 @@ export async function processConversation(
 			},
 		);
 		if (!userTurnAlreadyRecorded) {
-			trackBackground("chat-log", logUserMessage(userName, userContent));
+			trackBackground("chat-log", logUserMessage(userName, storedUserContent));
 		}
 
 		// Promote overflow to memory in background (spooled for retry on failure)
@@ -541,6 +543,12 @@ export async function processConversation(
 						});
 			const promptCtx = buildPromptContext({
 				...memory,
+				currentSpeaker:
+					"currentSpeaker" in memory && memory.currentSpeaker
+						? memory.currentSpeaker
+						: isGroupChat(ctx)
+							? { name: userName, displayName: userName, userId, username }
+							: undefined,
 				botRules: preferenceInput?.profile.rules,
 				characterPreferences,
 				mentionType: isGroupChat(ctx) ? mentionType : undefined,
@@ -727,6 +735,7 @@ export async function observeConversationTurn(
 
 	const { userId, username } = getUserInfo(ctx);
 	const userText = ownTurnText(ctx, transcription);
+	const storedUserContent = wrapForwardedContent(ctx, userName, userContent);
 	if (userId) {
 		await registerIdentity(userId, userName, username);
 	}
@@ -737,7 +746,7 @@ export async function observeConversationTurn(
 			role: "user",
 			name: userName,
 			userId,
-			content: userContent,
+			content: storedUserContent,
 			userText,
 			userTextVerified: userText === undefined ? undefined : true,
 			timestamp: Date.now(),
@@ -748,7 +757,7 @@ export async function observeConversationTurn(
 			source: "passive",
 		});
 	});
-	trackBackground("chat-log", logUserMessage(userName, userContent));
+	trackBackground("chat-log", logUserMessage(userName, storedUserContent));
 
 	// Passively witnessed messages (the bot wasn't addressed) still get a shot
 	// at long-term memory, but only above a higher importance bar so ambient

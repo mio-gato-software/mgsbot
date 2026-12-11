@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { type FactRetirement, reviewFactCluster } from "./ai/evaluation.ts";
+import { type IdentityStore, loadIdentityStore } from "./identities.ts";
 import { log } from "./logger.ts";
 import { withSemanticLock } from "./memory/locks.ts";
-import { normalizeName } from "./memory/queries.ts";
 import {
+	factSubjectKey,
 	isFactActive,
 	loadSemanticStore,
 	saveSemanticStore,
@@ -32,17 +33,20 @@ const JANITOR_RETIRED = "janitor";
 export function clusterFactsBySubject(
 	store: SemanticFact[],
 	now = Date.now(),
+	identities?: IdentityStore,
 ): Map<string, SemanticFact[]> {
 	const clusters = new Map<string, SemanticFact[]>();
 	for (const fact of store) {
 		if (
 			fact.permanent ||
 			fact.archivedAt ||
-			!fact.subject ||
+			(fact.subjectUserId === undefined && !fact.subject) ||
 			!isFactActive(fact, now)
 		)
 			continue;
-		const key = `${semanticFactPartition(fact)}:${fact.category}:${normalizeName(fact.subject)}`;
+		const subjectKey = factSubjectKey(fact, identities);
+		if (!subjectKey) continue;
+		const key = `${semanticFactPartition(fact)}:${fact.category}:${subjectKey}`;
 		const list = clusters.get(key) ?? [];
 		list.push(fact);
 		clusters.set(key, list);
@@ -125,13 +129,16 @@ export async function runSemanticJanitor(
 	}
 	lastJanitorDate = today;
 
-	const store = await loadSemanticStore();
+	const [store, identities] = await Promise.all([
+		loadSemanticStore(),
+		loadIdentityStore(),
+	]);
 	const reviewed: Record<string, string> = await readStore(
 		REVIEW_STATE_PATH,
 		reviewStateSchema,
 		() => ({}),
 	);
-	const clusters = [...clusterFactsBySubject(store, now).entries()]
+	const clusters = [...clusterFactsBySubject(store, now, identities).entries()]
 		.filter(
 			([key, facts]) =>
 				facts.length >= MIN_CLUSTER_SIZE &&
@@ -176,7 +183,7 @@ export async function runSemanticJanitor(
 			const freshStore = await loadSemanticStore();
 			const clusterUnchanged =
 				factClusterFingerprint(
-					clusterFactsBySubject(freshStore, now).get(key) ?? [],
+					clusterFactsBySubject(freshStore, now, identities).get(key) ?? [],
 				) === factClusterFingerprint(facts);
 			// Do not apply a stale review to facts changed while the model was running.
 			const unchangedIds = new Set(
@@ -203,7 +210,7 @@ export async function runSemanticJanitor(
 			}
 			reviewed[key] = clusterUnchanged
 				? factClusterFingerprint(
-						clusterFactsBySubject(freshStore, now).get(key) ?? [],
+						clusterFactsBySubject(freshStore, now, identities).get(key) ?? [],
 					)
 				: factClusterFingerprint(facts);
 		});

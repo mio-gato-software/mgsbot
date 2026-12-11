@@ -1,12 +1,20 @@
 import type { BotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
 import type { MentionType } from "../handlers.ts";
+import type { IdentityStore } from "../identities.ts";
 import type {
 	Episode,
 	MemoryChapter,
 	RelationshipMemory,
 	SemanticFact,
 } from "../types.ts";
+
+export interface PromptSpeaker {
+	name: string;
+	displayName?: string;
+	userId?: number;
+	username?: string;
+}
 
 export interface PromptModeFlags {
 	simpleAssistant: boolean;
@@ -23,7 +31,12 @@ export interface PromptContext {
 	botRules?: BotRules;
 	characterPreferences?: CharacterPreferencePromptContext;
 	activeNames?: string[];
+	activeUserIds?: number[];
 	mentionedNames?: string[];
+	mentionedUserIds?: number[];
+	identities?: IdentityStore;
+	currentSpeaker?: PromptSpeaker;
+	groupParticipants?: PromptSpeaker[];
 	mentionType?: MentionType;
 	groupAutoReply: boolean;
 	groupContinuation: boolean;
