@@ -95,11 +95,11 @@ test("simple mode isolates prior memory and disables audio and image effects acr
 	const out = run(
 		true,
 		`
- import {registerVoiceHandlers} from "./src/handlers/voice.ts";
+ import {registerVoiceHandlers} from "./src/adapters/telegram/voice.ts";
  import {makeMockContext} from "./tests/helpers/telegram-mock.ts";
  import {loadSensory} from "./src/memory/sensory.ts";
- import {processConversation,defaultConversationDependencies as defaults} from "./src/conversation.ts";
- import {sendResponse,defaultResponseDependencies} from "./src/response-processor.ts";
+ import {processConversation,defaultConversationDependencies as defaults} from "./src/adapters/telegram/conversation.ts";
+ import {sendResponse,defaultResponseDependencies} from "./tests/helpers/telegram-delivery.ts";
  const {logBotMessage}=await import("./src/chat-logger.ts"); await logBotMessage(9,"A notice");
  const handlers={};registerVoiceHandlers({on:(key,fn)=>handlers[key]=fn},"test");
  let calls=0;

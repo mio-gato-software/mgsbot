@@ -40,5 +40,18 @@ export function getSuppressedIds(ctx: PromptContext): Set<string> {
 	if (!ctx.mode.tutor) {
 		suppressed.add("voice.tutor");
 	}
+	if (ctx.channel && !ctx.channel.images) {
+		for (const section of [
+			"image.weekly",
+			"image.editUserAttached",
+			"image.fullAccess",
+			"image.allowedPhotoRequest",
+		])
+			suppressed.add(section);
+	}
+	if (ctx.channel && !ctx.channel.voiceMessages) {
+		suppressed.add("voice.tts");
+		suppressed.add("voice.tutor");
+	}
 	return suppressed;
 }

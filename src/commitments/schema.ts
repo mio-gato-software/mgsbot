@@ -1,12 +1,16 @@
 import { z } from "zod";
 import {
+	legacyMessageIdSchema,
+	messageIdSchema,
+} from "../contracts/messaging.ts";
+import {
 	dateSchema,
 	interpretedScheduleSchema,
 	MAX_WATCH_CHECKS,
 	scheduleSchema,
 } from "./calendar.ts";
 
-// Report content is also the image renderer's input, not a single Telegram message.
+// Report content is also the image renderer's input, not a single message.
 export const MAX_SCHEDULED_REPORT_CHARS = 32_000;
 export const COMMITMENTS_VERSION = 4;
 export const MAX_REPORT_PHOTO_IDS = 32;
@@ -181,7 +185,7 @@ const provenance = {
 	creatorName: z.string().max(200),
 	createdAt: z.number().finite(),
 	updatedAt: z.number().finite(),
-	sourceMessageId: z.number().int(),
+	sourceMessageId: legacyMessageIdSchema,
 	evidence: text,
 };
 export const preferenceSchema = preferenceInputSchema.extend({
@@ -209,7 +213,7 @@ export const taskSchema = taskInputSchema
 		// Missing on legacy tasks. Null is a persisted decision to deliver text.
 		reportImage: reportImageSchema.nullable().optional(),
 		reportPhotoIds: z
-			.array(z.number().int().positive())
+			.array(messageIdSchema)
 			.max(MAX_REPORT_PHOTO_IDS)
 			.optional(),
 		behaviors: z.array(behaviorSchema).max(3).optional(),
@@ -258,7 +262,13 @@ export const stateSchema = z.object({
 	tasks: z.array(taskSchema).max(2000),
 	preferences: z.array(preferenceSchema).max(2000),
 	receipts: z
-		.array(z.object({ key: id, result: z.string().max(60000), at: z.number() }))
+		.array(
+			z.object({
+				key: z.string().min(1).max(600),
+				result: z.string().max(60000),
+				at: z.number(),
+			}),
+		)
 		.max(500),
 	pending: z
 		.array(

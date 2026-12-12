@@ -6,6 +6,8 @@ import {
 	CHARACTER_COHERENCE,
 	configuredCharacter,
 } from "../character-guidance.ts";
+import type { MessageId } from "../contracts/messaging.ts";
+import { access } from "../core/access.ts";
 import { log } from "../logger.ts";
 import { currentOperationSignal } from "../operation-deadline.ts";
 import type { ChatMessage } from "../providers/types.ts";
@@ -35,10 +37,7 @@ export function commitmentsEnabled(): boolean {
 	);
 }
 export function allowedCommitmentChat(chatId: number): boolean {
-	return (
-		chatId === Number(process.env.ALLOWED_GROUP_ID) ||
-		chatId === Number(process.env.OWNER_USER_ID)
-	);
+	return chatId === access().groupId || chatId === access().directChatId;
 }
 /** Classify source links semantically before deciding whether to fetch them now. */
 export async function isDeferredWebRequest(
@@ -236,7 +235,7 @@ export async function handleCommitmentRequest(
 		onReportReview?: (review: ReviewReportDraft) => void;
 		run: (
 			task: ScheduledTask,
-			recordPhoto?: (messageId: number) => Promise<void>,
+			recordPhoto?: (messageId: MessageId) => Promise<void>,
 		) => Promise<void>;
 		reply: (text: string) => void;
 	},
@@ -368,7 +367,7 @@ export async function handleCommitmentRequest(
 			})),
 			preferences,
 			requester: input.userId,
-			owner: Number(process.env.OWNER_USER_ID),
+			owner: access().ownerId,
 			sharedTaskManagement: sharedTaskManagement(input.chatId),
 		};
 		const interpret = () =>
@@ -439,7 +438,7 @@ export async function handleCommitmentRequest(
 				if (
 					!task ||
 					(task.creatorId !== input.userId &&
-						input.userId !== Number(process.env.OWNER_USER_ID) &&
+						input.userId !== access().ownerId &&
 						!sharedTaskManagement(input.chatId))
 				)
 					return undefined;
@@ -515,6 +514,31 @@ export async function handleCommitmentRequest(
 				prefix +
 				capabilities +
 				"\nCOMMITMENT RESULT: Pending request withdrawn. No saved task changed. Acknowledge briefly; do not ask to retry."
+			);
+		}
+		// Validate the entire proposed change before saving any part of it.
+		if (
+			input.supportsImages === false &&
+			plan.actions.some((action) => {
+				switch (action.type) {
+					case "watch_event":
+						return action.behavior.output === "image";
+					case "set_behaviors":
+						return action.behaviors.some((b) => b.output === "image");
+					case "schedule":
+						if (action.task.behaviors?.some((b) => b.output === "image"))
+							return true;
+						return !!action.format && action.format.delivery !== "text";
+					case "update":
+						return !!action.format && action.format.delivery !== "text";
+					default:
+						return false;
+				}
+			})
+		) {
+			return (
+				prefix +
+				"\nCOMMITMENT RESULT: This channel cannot deliver images. Nothing saved. Offer a text report and wait for explicit confirmation."
 			);
 		}
 		const proposedDomains = plan.actions.flatMap((action) => {

@@ -1,5 +1,4 @@
 import { readdir } from "node:fs/promises";
-import type { Api } from "grammy";
 import { generateResponse } from "./ai/core.ts";
 import { trackBackground } from "./background-tasks.ts";
 import {
@@ -9,6 +8,12 @@ import {
 	isReasonableHour,
 } from "./bot-time.ts";
 import { pulseTypingBeforeSend } from "./chat-actions.ts";
+import {
+	DeliveryDenied,
+	type MessagingPort,
+	sendText,
+} from "./contracts/messaging.ts";
+import { access } from "./core/access.ts";
 import {
 	ACTIVE_CONVERSATION_MS,
 	deferCheckIn,
@@ -31,10 +36,7 @@ import { buildMessages } from "./prompt/history.ts";
 import { capabilities } from "./prompt/modes.ts";
 import { retrieveMemoryContext } from "./prompt/retrieval.ts";
 import { memoryPath } from "./runtime-paths.ts";
-import {
-	isTelegramRejection,
-	withMarkdownFallback,
-} from "./telegram-delivery.ts";
+
 import type {
 	CheckInSlot,
 	CheckInState,
@@ -175,7 +177,7 @@ export function pickDaysWithGap(
 // --- Chat Discovery ---
 
 async function getEligibleChatIds(): Promise<number[]> {
-	const ownerUserId = process.env.OWNER_USER_ID;
+	const ownerUserId = access().directChatId;
 	if (!ownerUserId) return [];
 
 	try {
@@ -184,8 +186,8 @@ async function getEligibleChatIds(): Promise<number[]> {
 		for (const file of files) {
 			if (!file.endsWith(".json")) continue;
 			const id = Number.parseInt(file.replace(".json", ""), 10);
-			// Only DM chats (chatId == userId for DMs in Telegram)
-			if (!Number.isNaN(id) && String(id) === ownerUserId) {
+			// Only the authorized direct conversation
+			if (!Number.isNaN(id) && id === ownerUserId) {
 				chatIds.push(id);
 			}
 		}
@@ -309,7 +311,7 @@ How your message should sound:
 
 let checkInTickRunning = false;
 export async function checkAndSendCheckIns(
-	api: Api,
+	api: MessagingPort,
 	isBotOff: () => boolean,
 	isSleepingHour: () => boolean,
 	dependencies: {
@@ -451,23 +453,18 @@ export async function checkAndSendCheckIns(
 					isBotOff() ||
 					isSleepingHour() ||
 					!isReasonableHour(clock()) ||
-					Number(process.env.OWNER_USER_ID) !== chatId ||
+					access().directChatId !== chatId ||
+					!api.canSend(chatId, "proactive") ||
 					clock() - (await loadSensory(chatId)).lastActivity <
 						ACTIVE_CONVERSATION_MS
 				)
 					continue;
-				// Persist the reservation before Telegram can accept the message.
+				// Persist the reservation before the channel can accept the message.
 				pendingSlot.status = "sending";
 				state.lastSentTimestamp = clock();
 				state.unansweredStreak = unansweredStreak;
 				await saveCheckIns(states);
-				await withMarkdownFallback((parseMode) =>
-					api.sendMessage(
-						chatId,
-						message,
-						parseMode ? { parse_mode: parseMode } : {},
-					),
-				);
+				await sendText(api, chatId, message, "proactive", { formatted: true });
 
 				pendingSlot.status = "sent";
 				state.lastSentTimestamp = clock();
@@ -505,7 +502,8 @@ export async function checkAndSendCheckIns(
 				log.error("[check-ins] Error sending check-in:", error);
 				if (
 					pendingSlot.status === "pending" ||
-					(pendingSlot.status === "sending" && isTelegramRejection(error))
+					(pendingSlot.status === "sending" &&
+						(error instanceof DeliveryDenied || api.rejected?.(error)))
 				) {
 					pendingSlot.status = "skipped";
 					state.lastSentTimestamp = previousSentAt;

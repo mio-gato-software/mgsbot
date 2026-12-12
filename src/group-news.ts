@@ -1,10 +1,11 @@
-import type { Api } from "grammy";
 import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "./ai/core.ts";
 import { parseModelJson } from "./ai/model-json.ts";
 import { trackBackground } from "./background-tasks.ts";
 import { botNow, getDateString, getWeekStart } from "./bot-time.ts";
 import { isBotConfigured } from "./config.ts";
+import { type MessagingPort, sendText } from "./contracts/messaging.ts";
+import { access, isGroupId } from "./core/access.ts";
 import { canAutoReplyInGroup, registerGroupAutoReply } from "./group-state.ts";
 import { log } from "./logger.ts";
 import { loadWorkingMemory } from "./memory/episodes.ts";
@@ -231,7 +232,7 @@ export class GroupNewsService {
 	private tail: Promise<unknown> = Promise.resolve();
 	constructor(private readonly deps: GroupNewsDependencies = defaults) {}
 	tick(
-		api: Api,
+		api: MessagingPort,
 		isOff: () => boolean,
 		isSleeping: () => boolean,
 	): Promise<void> {
@@ -271,11 +272,17 @@ export class GroupNewsService {
 		}
 		await save();
 	}
-	private async run(api: Api, isOff: () => boolean, isSleeping: () => boolean) {
-		const chatId = Number(process.env.ALLOWED_GROUP_ID);
+	private async run(
+		api: MessagingPort,
+		isOff: () => boolean,
+		isSleeping: () => boolean,
+	) {
+		const chatId = access().groupId;
 		if (
 			!Number.isSafeInteger(chatId) ||
-			chatId >= 0 ||
+			chatId === undefined ||
+			!isGroupId(chatId) ||
+			!api.canSend(chatId, "proactive") ||
 			!this.deps.enabled() ||
 			isOff() ||
 			isSleeping()
@@ -377,12 +384,12 @@ export class GroupNewsService {
 				this.deps.now() - fresh.lastActivity < 15 * 60_000
 			)
 				return;
-			// Telegram has no idempotency key. Reserve before send; an ambiguous failure
+			// Delivery may lack an idempotency key. Reserve before send; an ambiguous failure
 			// may skip this week's post, but can never spam duplicate messages on restart.
 			state.attemptedWeek = week;
 			await save();
 			const message = `${text}\n\n${story.source.url}`;
-			const sent = await api.sendMessage(chatId, message);
+			const sent = await sendText(api, chatId, message, "proactive");
 			state.recent = [
 				...state.recent,
 				{
@@ -399,7 +406,7 @@ export class GroupNewsService {
 				role: "model",
 				content: message,
 				timestamp: this.deps.now(),
-				id: `telegram_${chatId}_${sent.message_id}`,
+				id: `news_${chatId}_${sent.messageId ?? crypto.randomUUID()}`,
 			});
 			if (overflow)
 				trackBackground("group-news-promotion", drainPromotionSpool(chatId));

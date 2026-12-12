@@ -1,31 +1,26 @@
-import type { Bot } from "grammy";
+import { access } from "../core/access.ts";
+
 import {
 	displayTime,
 	nextOccurrence,
 	renewalDeadline,
 	renewalReminderAt,
 } from "./calendar.ts";
-import { allowedCommitmentChat, commitmentsEnabled } from "./requests.ts";
+import { allowedCommitmentChat } from "./requests.ts";
 import type { ScheduledTask } from "./schema.ts";
-import {
-	type CommitmentStore,
-	commitments,
-	sharedTaskManagement,
-} from "./store.ts";
+import { type CommitmentStore, sharedTaskManagement } from "./store.ts";
 
-export function renewalButtons(task: ScheduledTask) {
+export function renewalChoices(task: ScheduledTask) {
 	const data = (choice: string) =>
 		`rn:${task.id}:${task.expiresAt.toString(36)}:${choice}`;
-	return {
-		inline_keyboard: [
-			[
-				{ text: "7 días", callback_data: data("7") },
-				{ text: "14 días", callback_data: data("14") },
-				{ text: "Un mes", callback_data: data("month") },
-			],
-			[{ text: "Dejar vencer", callback_data: data("no") }],
+	return [
+		[
+			{ label: "7 días", value: data("7") },
+			{ label: "14 días", value: data("14") },
+			{ label: "Un mes", value: data("month") },
 		],
-	};
+		[{ label: "Dejar vencer", value: data("no") }],
+	];
 }
 
 export interface RenewalServices {
@@ -74,7 +69,7 @@ export async function runRenewalNotices(
 			);
 			if (now < due || due <= (task.renewalTermStartedAt ?? task.createdAt))
 				return;
-			const text = `La tarea «${task.instruction.slice(0, 180)}» vence el ${displayTime(task.expiresAt, task.timezone)}. ¿Quieren renovarla? Pueden elegir abajo o pedirme renovar esta tarea por otro número de días, hasta un mes calendario desde la confirmación. Sin confirmación, vencerá en la fecha indicada.`;
+			const text = `La tarea «${task.instruction.slice(0, 180)}» vence el ${displayTime(task.expiresAt, task.timezone)}. ¿Quieren renovarla? Pueden pedirme renovar esta tarea por otro número de días, hasta un mes calendario desde la confirmación. Sin confirmación, vencerá en la fecha indicada.`;
 			task.renewalNotice = {
 				attemptId,
 				forExpiresAt: task.expiresAt,
@@ -124,7 +119,7 @@ export async function answerRenewal(
 			!task ||
 			!allowedCommitmentChat(chatId) ||
 			(task.creatorId !== userId &&
-				userId !== Number(process.env.OWNER_USER_ID) &&
+				userId !== access().ownerId &&
 				!sharedTaskManagement(chatId))
 		)
 			throw new Error("No tienes permiso para gestionar esta tarea.");
@@ -164,47 +159,5 @@ export async function answerRenewal(
 		task.renewalNotice = undefined;
 		task.updatedAt = now;
 		return `Renovada hasta el ${displayTime(expiresAt, task.timezone)}. Mantengo el horario y volveré a preguntar ${task.renewalReminderDays} días antes de vencer.`;
-	});
-}
-
-export function registerRenewalCallbacks(
-	bot: Bot,
-	store = commitments,
-	now = Date.now,
-): void {
-	bot.callbackQuery(/^rn:/, async (ctx) => {
-		if (!commitmentsEnabled() || !ctx.chat) {
-			await ctx.answerCallbackQuery({
-				text: "La agenda no está disponible.",
-				show_alert: true,
-			});
-			return;
-		}
-		let message: string;
-		try {
-			message = await answerRenewal(
-				store,
-				ctx.chat.id,
-				ctx.from.id,
-				ctx.callbackQuery.data,
-				now(),
-			);
-		} catch (error) {
-			await ctx.answerCallbackQuery({
-				text:
-					error instanceof Error
-						? error.message.slice(0, 190)
-						: "No pude guardar el cambio.",
-				show_alert: true,
-			});
-			return;
-		}
-		await ctx
-			.answerCallbackQuery({ text: "Respuesta guardada." })
-			.catch(() => {});
-		await ctx
-			.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } })
-			.catch(() => {});
-		await ctx.reply(message);
 	});
 }

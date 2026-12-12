@@ -1,5 +1,9 @@
+import { sanitizeBracketText } from "../../core/media.ts";
+
+export { sanitizeBracketText };
+
 import type { Context } from "grammy";
-import type { TurnInput } from "../turn-stages.ts";
+import type { TurnInput } from "../../turn-stages.ts";
 export function isGroupChat(ctx: Context): boolean {
 	const type = ctx.chat?.type;
 	return type === "group" || type === "supergroup";
@@ -25,13 +29,6 @@ function getUserInfo(ctx: Context): {
 function ownTurnText(ctx: Context, transcription?: string): string | undefined {
 	if (!ctx.message || ctx.message.forward_origin) return undefined;
 	return transcription ?? ctx.message.text ?? ctx.message.caption;
-}
-
-// Strips brackets from user-supplied text before interpolation into
-// bracketed context strings like "[Image from ...]" so users can't
-// inject fake markers.
-export function sanitizeBracketText(text: string): string {
-	return text.replace(/[[\]]/g, "");
 }
 
 export function getTelegramUserName(user?: {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { messageIdSchema } from "./contracts/messaging.ts";
 import { withCharacterPreferencesLock } from "./memory/locks.ts";
 import { readStore, writeStore } from "./memory/storage.ts";
 import { memoryPath } from "./runtime-paths.ts";
@@ -57,7 +58,7 @@ const sourceSchema = z.object({
 		.int()
 		.safe()
 		.refine((id) => id !== 0),
-	messageId: z.number().int().safe().positive(),
+	messageId: messageIdSchema,
 });
 
 type Source = z.infer<typeof sourceSchema>;

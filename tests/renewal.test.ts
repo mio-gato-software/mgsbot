@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bot } from "grammy";
 import {
+	registerRenewalCallbacks,
+	renewalButtons,
+} from "../src/adapters/telegram/renewal.ts";
+import {
 	localTime,
 	monthDeadline,
 	renewalDeadline,
@@ -12,8 +16,6 @@ import {
 import {
 	answerRenewal,
 	type RenewalServices,
-	registerRenewalCallbacks,
-	renewalButtons,
 	runRenewalNotices,
 } from "../src/commitments/renewal.ts";
 import { interpretationSchema } from "../src/commitments/schema.ts";

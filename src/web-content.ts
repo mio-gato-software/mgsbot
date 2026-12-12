@@ -1,6 +1,17 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import type { Context } from "grammy";
+export interface LinkInput {
+	message?: {
+		text?: string;
+		entities?: ReadonlyArray<{
+			type: string;
+			offset: number;
+			length: number;
+			url?: string;
+		}>;
+	};
+}
+
 import { z } from "zod";
 import { useBrowserbaseFetch } from "./browser-config.ts";
 import { log } from "./logger.ts";
@@ -59,7 +70,7 @@ function parseHttpUrl(value: string): URL | null {
 	}
 }
 
-export function extractPublicWebUrl(ctx: Context): PublicWebLink | null {
+export function extractPublicWebUrl(ctx: LinkInput): PublicWebLink | null {
 	const text = ctx.message?.text ?? "";
 	const entities = ctx.message?.entities ?? [];
 
@@ -447,4 +458,39 @@ export async function fetchPublicWebPage(
 	}
 
 	throw new Error("Too many redirects");
+}
+export const YOUTUBE_REGEX =
+	/(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]+)/;
+
+export function extractYouTubeUrl(
+	ctx: LinkInput,
+): { url: string; remainingText: string } | null {
+	const text = ctx.message?.text ?? "";
+	const entities = ctx.message?.entities ?? [];
+
+	// Check URL entities first
+	for (const entity of entities) {
+		if (entity.type === "url" || entity.type === "text_link") {
+			const entityUrl =
+				entity.type === "text_link"
+					? (entity.url ?? "")
+					: text.slice(entity.offset, entity.offset + entity.length);
+			if (YOUTUBE_REGEX.test(entityUrl)) {
+				const remaining = (
+					text.slice(0, entity.offset) +
+					text.slice(entity.offset + entity.length)
+				).trim();
+				return { url: entityUrl, remainingText: remaining };
+			}
+		}
+	}
+
+	// Regex fallback
+	const match = text.match(YOUTUBE_REGEX);
+	if (match) {
+		const remaining = text.replace(match[0], "").trim();
+		return { url: match[0], remainingText: remaining };
+	}
+
+	return null;
 }

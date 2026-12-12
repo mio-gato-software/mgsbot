@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import dayjs from "dayjs";
-import type { Api } from "grammy";
 import { alertOwner, errorSummary } from "../alerts.ts";
 import { isBotOff, isSleepingHour } from "../bot-state.ts";
 import { logBotMessage } from "../chat-logger.ts";
+import type { MessagingPort } from "../contracts/messaging.ts";
 import { log } from "../logger.ts";
 import { withChatLock } from "../memory/locks.ts";
 import { addMessageToSensory, loadSensory } from "../memory/sensory.ts";
@@ -74,8 +74,8 @@ function eligible(
 const sending = new Set<string>();
 
 /** Each behavior effect has a durable claim and send intent, independently of
- * the parent report. Generation failures can retry within limits; uncertain
- * Telegram outcomes can never retry automatically. */
+ * the parent report. Generation failures can retry within limits. An
+ * uncertain delivery outcome prevents automatic retries. */
 export async function runTaskBehaviors(
 	task: ScheduledTask,
 	observation: BehaviorObservation,
@@ -325,7 +325,7 @@ export async function runTaskBehaviors(
 }
 
 export async function checkAndSendTaskBehaviors(
-	api: Api,
+	api: MessagingPort,
 	task: ScheduledTask,
 	observation: BehaviorObservation,
 	guards = { isOff: isBotOff, isSleeping: isSleepingHour },
@@ -337,7 +337,8 @@ export async function checkAndSendTaskBehaviors(
 		evaluate: evaluateBehavior,
 		render: renderBehavior,
 		...guards,
-		isAllowed: allowedCommitmentChat,
+		isAllowed: (chatId) =>
+			allowedCommitmentChat(chatId) && api.canSend(chatId, "scheduled"),
 		deliver: (chatId, message) => deliverScheduledMessage(api, chatId, message),
 		alert: (text) => alertOwner("conditional-behaviors", text),
 		record: async (task, text) => {

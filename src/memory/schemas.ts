@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+	legacyMessageIdSchema,
+	messageIdSchema,
+} from "../contracts/messaging.ts";
 
 const timestamp = z.number().finite().nonnegative();
 const strings = z.array(z.string());
@@ -11,6 +15,7 @@ export const messageSchema = z
 		userText: z.string().optional(),
 		userTextVerified: z.literal(true).optional(),
 		reportTaskId: z.string().min(1).max(100).optional(),
+		messageId: messageIdSchema.optional(),
 		telegramMessageId: z.number().int().positive().optional(),
 		timestamp,
 		name: z.string().optional(),
@@ -19,7 +24,7 @@ export const messageSchema = z
 		image: z
 			.object({
 				fileId: z.string().min(1),
-				messageId: z.number().int(),
+				messageId: legacyMessageIdSchema,
 				dimensions: z
 					.object({
 						width: z.number().int().positive(),
@@ -43,8 +48,8 @@ export const sensorySchema = z
 		lastSelfie: z
 			.object({
 				fileId: z.string().min(1),
-				messageId: z.number().int().positive(),
-				requestMessageId: z.number().int().positive(),
+				messageId: messageIdSchema,
+				requestMessageId: messageIdSchema,
 				requesterId: z.number().int().optional(),
 				requestText: z.string().max(1000),
 				sentAt: timestamp,

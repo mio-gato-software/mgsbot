@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context } from "grammy";
-import { observeConversationTurn } from "../src/conversation.ts";
-import { wrapForwardedContent } from "../src/handlers/routing.ts";
+import { observeConversationTurn } from "../src/adapters/telegram/conversation.ts";
+import { wrapForwardedContent } from "../src/adapters/telegram/routing.ts";
 import {
 	type IdentityStore,
 	loadIdentityStore,

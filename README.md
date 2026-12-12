@@ -4,9 +4,11 @@
   <img src="assets/bot-avatar.png" alt="MGS Bot" width="220" />
 </p>
 
-MGS Bot is a self-hosted Telegram bot for your DMs and, optionally, one group. It remembers details across conversations, works with voice notes, photos and documents, and can send reminders and scheduled research reports.
+MGS Bot is a self-hosted conversational assistant. Telegram is the default client, with private messages and one optional group. It remembers details across conversations, works with voice notes, photos and documents, and can send reminders and scheduled research reports.
 
-## Quick start
+To try the same conversation engine without a Telegram account, install dependencies, set `OPENAI_API_KEY` or `GOOGLE_API_KEY` and run `bun run start --channel console`. The console has its own memory. See [Messaging clients](docs/messaging.md) for WhatsApp Cloud API setup, feature limits and how to add a client.
+
+## Quick start with Telegram
 
 You'll need a Telegram bot token from [@BotFather](https://t.me/BotFather), your numeric Telegram user ID, and an OpenAI or Google AI API key.
 

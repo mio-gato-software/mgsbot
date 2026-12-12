@@ -40,3 +40,28 @@ function visit(file: string, path: string[]) {
 		visit(dependency, [...path, file]);
 }
 for (const file of graph.keys()) visit(file, []);
+
+// TypeScript follows type-only imports, re-exports and literal dynamic imports
+// that the runtime transpiler can erase. Excluded files can only re-enter
+// this compilation through a forbidden dependency.
+const closure = Bun.spawnSync(
+	["bun", "run", "tsc", "--project", "tsconfig.core.json", "--listFilesOnly"],
+	{ stdout: "pipe", stderr: "pipe" },
+);
+if (closure.exitCode !== 0)
+	throw new Error("Could not inspect the core dependency graph");
+const dependencies = closure.stdout
+	.toString()
+	.replaceAll("\\", "/")
+	.split(/\r?\n/);
+if (!dependencies.some((path) => path.endsWith("/src/core/engine.ts")))
+	throw new Error("Missing core entry point in dependency graph");
+for (const path of dependencies) {
+	if (
+		path.includes("/src/adapters/") ||
+		path.endsWith("/src/conversation.ts") ||
+		path.includes("/node_modules/grammy/") ||
+		path.includes("/node_modules/@grammyjs/")
+	)
+		throw new Error(`Core depends on a messaging adapter or SDK: ${path}`);
+}

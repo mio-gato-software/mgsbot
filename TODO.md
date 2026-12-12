@@ -9,6 +9,14 @@ Living document. Rules:
 
 ## Pending
 
+### Verify the WhatsApp adapter with an eligible Cloud API test account
+
+- **Why** — Signed webhook fixtures, a local server and simulated API receipts cover the application flow. They cannot verify a real subscription or the recipient identifiers enabled for a particular Meta app.
+- **Prerequisites** — Confirm the use case is permitted under the current WhatsApp terms. Use an authorized test account, a consenting test recipient and an HTTPS callback. See [Messaging clients](docs/messaging.md).
+- **What to do** — Verify the subscription, send a private test message, confirm one reply and compare its acceptance receipt with the device result. Check each sender identifier format available to the account. Keep credentials, identifiers and payloads out of the repository.
+- **Size** — Small once the account, authorization and endpoint are available.
+- Added 2026-12-12.
+
 ### Compare prompt reuse and decision quality on representative traffic
 
 - **Why:** extraction can now mark an explicit prefix on supported direct OpenAI models. Lookup caching and moving the agenda clock are separate opt-in experiments. Synthetic tests establish message integrity but cannot establish actual savings or model decision quality.

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { buildReplyOptions } from "../src/adapters/telegram/delivery.ts";
 import { parseResponse } from "../src/response-plan.ts";
 import {
-	buildReplyOptions,
 	extractQuoteReplyMarker,
 	IMAGE_MARKER_REGEX,
 	IMAGE_SELF_MARKER_REGEX,

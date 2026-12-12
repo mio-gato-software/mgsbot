@@ -11,6 +11,7 @@ import {
 	type CharacterPreferenceStore,
 	characterPreferences,
 } from "./character-preferences.ts";
+import type { MessageId } from "./contracts/messaging.ts";
 import { log } from "./logger.ts";
 import { currentOperationSignal } from "./operation-deadline.ts";
 
@@ -35,7 +36,7 @@ export interface CharacterPreferencePromptContext {
 export interface CharacterPreferenceTurn
 	extends Omit<CharacterPreferenceTurnInput, "preferences"> {
 	chatId: number;
-	messageId: number;
+	messageId: MessageId;
 }
 
 export interface CharacterPreferenceTurnDependencies {

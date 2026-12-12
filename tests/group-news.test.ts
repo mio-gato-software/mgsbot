@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rm } from "node:fs/promises";
 import type { Api } from "grammy";
+import { telegramDelivery } from "../src/adapters/telegram/delivery.ts";
 import { botNow, getDateString, getWeekStart } from "../src/bot-time.ts";
 import {
 	DEFAULT_GROUP_NEWS_LOCAL_QUERY,
@@ -71,12 +72,12 @@ async function setup(overrides: Partial<GroupNewsDependencies> = {}) {
 		},
 		...overrides,
 	};
-	const api = {
+	const api = telegramDelivery({
 		sendMessage: async () => {
 			sends++;
 			return { message_id: 42 };
 		},
-	} as unknown as Api;
+	} as unknown as Api);
 	return { deps, api, service: new GroupNewsService(deps) };
 }
 async function state() {
@@ -243,12 +244,12 @@ describe("group news", () => {
 	});
 	test("ambiguous Telegram failure does not retry the send", async () => {
 		const { service, deps } = await setup();
-		const api = {
+		const api = telegramDelivery({
 			sendMessage: async () => {
 				sends++;
 				throw new Error("timeout");
 			},
-		} as unknown as Api;
+		} as unknown as Api);
 		await expect(
 			service.tick(
 				api,

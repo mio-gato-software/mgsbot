@@ -10,6 +10,7 @@ requireImageRuntime();
 // Always replace inherited configuration: bun test must never mutate live memory.
 const root = mkdtempSync(join(tmpdir(), "mgsbot-tests-"));
 process.env.MEMORY_DIR = root;
+process.env.MESSAGING_CHANNEL = "telegram";
 process.on("exit", () => rmSync(root, { recursive: true, force: true }));
 
 process.env.ENABLE_FOLLOW_UPS = "false";

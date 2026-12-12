@@ -24,6 +24,7 @@ const HEALTH_FRESHNESS_MS = 120_000;
 export interface RuntimeHealthSnapshot {
 	heartbeatAt: number;
 	lastPollAt: number;
+	polling?: boolean;
 	lastTurnCompletedAt: number;
 	oldestTurnStartedAt: number | null;
 	inFlightUpdates: number;
@@ -31,8 +32,12 @@ export interface RuntimeHealthSnapshot {
 
 export class RuntimeHealth {
 	private lastPollAt = Date.now();
+	private polling = true;
+	disablePolling() {
+		this.polling = false;
+	}
 	private lastTurnCompletedAt = 0;
-	private readonly active = new Map<number, number>();
+	private readonly active = new Map<number | string, number>();
 	private readonly pending = new Set<Promise<void>>();
 	private stopping = false;
 
@@ -58,10 +63,10 @@ export class RuntimeHealth {
 	polled(now = Date.now()): void {
 		this.lastPollAt = now;
 	}
-	started(id: number, now = Date.now()): void {
+	started(id: number | string, now = Date.now()): void {
 		this.active.set(id, now);
 	}
-	completed(id: number, now = Date.now()): void {
+	completed(id: number | string, now = Date.now()): void {
 		this.active.delete(id);
 		this.lastTurnCompletedAt = now;
 	}
@@ -69,6 +74,7 @@ export class RuntimeHealth {
 		return {
 			heartbeatAt: now,
 			lastPollAt: this.lastPollAt,
+			...(!this.polling ? { polling: false } : {}),
 			lastTurnCompletedAt: this.lastTurnCompletedAt,
 			oldestTurnStartedAt: this.active.size
 				? Math.min(...this.active.values())
@@ -100,6 +106,7 @@ export function isRuntimeHealthy(
 		return false;
 	// The runner pauses intake at its sink concurrency. Active work still has a deadline.
 	return (
+		state.polling === false ||
 		now - state.lastPollAt <= HEALTH_FRESHNESS_MS ||
 		(state.inFlightUpdates >= UPDATE_CONCURRENCY &&
 			state.oldestTurnStartedAt !== null)

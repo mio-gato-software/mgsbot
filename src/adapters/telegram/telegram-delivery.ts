@@ -1,6 +1,7 @@
 import type { Context } from "grammy";
-import { log } from "./logger.ts";
-import { withDeadline } from "./operation-deadline.ts";
+import { timeoutReply } from "../../core/notices.ts";
+import { log } from "../../logger.ts";
+import { withDeadline } from "../../operation-deadline.ts";
 
 /** A transport failure does not establish that Telegram rejected the message. */
 export function isFormattingError(error: unknown): boolean {
@@ -13,12 +14,7 @@ export function isFormattingError(error: unknown): boolean {
 	);
 }
 
-export function timeoutReply(language?: string): string {
-	return language === "en"
-		? "That took too long. Please try again in a moment."
-		: "Eso tardó demasiado. Inténtalo de nuevo en un momento.";
-}
-
+export { timeoutReply };
 export async function sendTimeoutNotice(
 	ctx: Context,
 	language?: string,

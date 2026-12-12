@@ -1,17 +1,21 @@
 import { Database } from "bun:sqlite";
 import { closeSync, openSync } from "node:fs";
-import type { Update } from "grammy/types";
+
 import { memoryPath } from "./runtime-paths.ts";
+
+type Key = string | number;
 
 export const INBOX_FILE = "update-inbox.sqlite";
 const RECEIPT_MS = 48 * 60 * 60 * 1000;
 
-// One polling process owns the inbox. Only pending rows retain Telegram content.
+// One process owns the inbox. Only pending rows retain message content.
 // A running handler may already have produced external effects when the process dies.
-export class UpdateInbox {
+export class UpdateInbox<Update> {
 	private readonly db: Database;
 	constructor(
-		private readonly botId: number,
+		private readonly botId: Key,
+		private readonly key: (u: Update) => Key,
+		private readonly decode: (value: unknown) => Update,
 		path = memoryPath(INBOX_FILE),
 	) {
 		closeSync(openSync(path, "a", 0o600));
@@ -40,20 +44,20 @@ export class UpdateInbox {
 				.run(Date.now(), this.botId).changes;
 			const pending: Update[] = [];
 			for (const row of this.db
-				.query<{ body: string; id: number }, [number]>(
+				.query<{ body: string; id: Key }, [Key]>(
 					"SELECT body,id FROM inbox WHERE bot=? AND status='pending' ORDER BY seq",
 				)
 				.all(this.botId)) {
-				const update: Update = JSON.parse(row.body);
-				if (update.update_id !== row.id)
-					throw new Error("Invalid Telegram inbox record");
+				const update = this.decode(JSON.parse(row.body));
+				if (this.key(update) !== row.id)
+					throw new Error("Invalid inbox record");
 				if (allowed(update)) pending.push(update);
 				else this.finish(row.id, "discarded");
 			}
 			return { pending, interrupted };
 		})();
 	}
-	// Executed before getUpdates returns to grammY, which advances its offset immediately.
+	// Persist admission before acknowledging the batch to the transport.
 	admit(updates: Update[], allowed: (u: Update) => boolean) {
 		if (!updates.length) return;
 		return this.db.transaction(() => {
@@ -70,14 +74,14 @@ export class UpdateInbox {
 						)
 						.run(
 							this.botId,
-							update.update_id,
+							this.key(update),
 							JSON.stringify(update),
 							Date.now(),
 						);
 			}
 		})();
 	}
-	start(id: number) {
+	start(id: Key) {
 		return (
 			this.db
 				.query(
@@ -86,7 +90,7 @@ export class UpdateInbox {
 				.run(Date.now(), this.botId, id).changes === 1
 		);
 	}
-	finish(id: number, status: "done" | "uncertain" | "discarded") {
+	finish(id: Key, status: "done" | "uncertain" | "discarded") {
 		this.db
 			.query(
 				"UPDATE inbox SET status=?,body=NULL,changed=? WHERE bot=? AND id=?",

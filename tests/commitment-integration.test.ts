@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { backgroundTasks } from "../src/background-tasks.ts";
-import { searchWithPreferences } from "../src/commitments/search.ts";
 import {
 	defaultConversationDependencies,
 	observeConversationTurn,
 	processConversation,
-} from "../src/conversation.ts";
+} from "../src/adapters/telegram/conversation.ts";
+import { backgroundTasks } from "../src/background-tasks.ts";
+import { searchWithPreferences } from "../src/commitments/search.ts";
 import { loadSensory } from "../src/memory/sensory.ts";
 import { buildMessages } from "../src/prompt/history.ts";
 import type { SensoryBuffer } from "../src/types.ts";

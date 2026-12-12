@@ -23,7 +23,7 @@ const RETENTION_DAYS = 7;
 const BACKUP_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const MANIFEST = ".complete.json";
 const EXCLUDED_FILES = new Set([
-	// Restoring stale pending Telegram updates would repeat external effects.
+	// Restoring stale pending updates would repeat external effects.
 	INBOX_FILE,
 	`${INBOX_FILE}-journal`,
 	"embedding-cache.json",
@@ -132,6 +132,7 @@ async function snapshot(
 			for (const entry of await readdir(source)) {
 				if (
 					entry === "backups" ||
+					entry === ".channels" ||
 					EXCLUDED_FILES.has(entry) ||
 					entry.endsWith(".tmp")
 				)

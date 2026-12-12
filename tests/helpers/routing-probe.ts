@@ -8,7 +8,7 @@ import {
 	buildUntranscribedVoiceContent,
 	securityMiddleware,
 	shouldTranscribePassiveGroupVoice,
-} from "../../src/handlers.ts";
+} from "../../src/adapters/telegram/handlers.ts";
 import { makeMockContext } from "./telegram-mock.ts";
 
 async function runMiddleware(ctx: Parameters<typeof securityMiddleware>[0]) {

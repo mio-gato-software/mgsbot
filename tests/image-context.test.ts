@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { describeImagePrompt } from "../src/ai/vision.ts";
 import {
 	getMessageImage,
 	imageDocumentMimeType,
+} from "../src/adapters/telegram/images.ts";
+import { describeImagePrompt } from "../src/ai/vision.ts";
+import {
 	RECENT_IMAGE_MAX_AGE_MS,
 	selectRecentImage,
 } from "../src/image-context.ts";

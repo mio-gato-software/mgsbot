@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BOT_TZ } from "../bot-time.ts";
+import { type MessageId, messageIdSchema } from "../contracts/messaging.ts";
+import { access } from "../core/access.ts";
 import { withCommitmentsLock } from "../memory/locks.ts";
 import { readStore, writeStore } from "../memory/storage.ts";
 import { memoryPath } from "../runtime-paths.ts";
@@ -78,14 +80,15 @@ function setBehaviors(task: ScheduledTask, raw: unknown, now: number): void {
 }
 
 export interface RequestIdentity {
+	supportsImages?: boolean;
 	chatId: number;
 	userId: number;
 	userName: string;
-	messageId: number;
+	messageId: MessageId;
 	text: string;
 	voice?: boolean;
 	/** Bounded same-chat reference context, never authorization or evidence. */
-	replyContext?: { text: string; isBot: boolean; messageId?: number };
+	replyContext?: { text: string; isBot: boolean; messageId?: MessageId };
 	referenceImage?: { size?: string; description?: string };
 	recentConversation?: Array<{
 		reportTaskId?: string;
@@ -99,8 +102,7 @@ export interface RequestIdentity {
 }
 export function sharedTaskManagement(chatId: number): boolean {
 	return (
-		process.env.ALLOW_GROUP_TASK_EDITS === "true" &&
-		chatId === Number(process.env.ALLOWED_GROUP_ID)
+		process.env.ALLOW_GROUP_TASK_EDITS === "true" && chatId === access().groupId
 	);
 }
 
@@ -111,7 +113,7 @@ function mayManage(
 	return (
 		entry.chatId === request.chatId &&
 		(entry.creatorId === request.userId ||
-			request.userId === Number(process.env.OWNER_USER_ID) ||
+			request.userId === access().ownerId ||
 			("schedule" in entry && sharedTaskManagement(request.chatId)))
 	);
 }
@@ -188,8 +190,8 @@ export function taskDetails({
 	return details;
 }
 
-export function rememberReportPhoto(task: ScheduledTask, messageId: number) {
-	if (!Number.isSafeInteger(messageId) || messageId <= 0) return;
+export function rememberReportPhoto(task: ScheduledTask, messageId: MessageId) {
+	if (!messageIdSchema.safeParse(messageId).success) return;
 	task.reportPhotoIds = [...(task.reportPhotoIds ?? []), messageId].slice(
 		-MAX_REPORT_PHOTO_IDS,
 	);
@@ -254,7 +256,7 @@ export class CommitmentStore {
 			(p) => p.chatId === chatId && p.status === "active",
 		);
 	}
-	/** Headless operator configuration: no fabricated Telegram message or receipt. */
+	/** Headless operator configuration: no fabricated message or receipt. */
 	async configureBehaviors(taskId: string, inputs: unknown): Promise<void> {
 		await this.transaction((state) => {
 			const task = state.tasks.find((t) => t.id === taskId);

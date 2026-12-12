@@ -7,6 +7,7 @@ import {
 } from "../ai/evaluation.ts";
 import { alertOwner } from "../alerts.ts";
 import { botNow } from "../bot-time.ts";
+import { isGroupId } from "../core/access.ts";
 import { generateEmbedding, getEmbeddingModel } from "../embeddings.ts";
 import {
 	getIdentityByUserIdInStore,
@@ -82,7 +83,7 @@ function inferSemanticScope(
 	fact: Pick<SemanticFact, "category" | "subject">,
 	chatId: number,
 ): SemanticFact["scope"] {
-	if (chatId > 0) return "chat";
+	if (!isGroupId(chatId)) return "chat";
 	if (fact.category === "person") return "person";
 	if (fact.subject) return "person";
 	return "chat";
@@ -413,7 +414,7 @@ export async function promoteToMemory(
 	const contextMessages = options.chunk.contextMessages ?? [];
 	const allMessages = [...contextMessages, ...overflow];
 
-	// Build a deterministic speaker roster keyed by Telegram userId when present,
+	// Build a deterministic speaker roster keyed by userId when present,
 	// so two members with identical/similar display names stay strictly distinct.
 	const speakerByRef = new Map<string, { userId: number; name: string }>();
 	const speakerRefByUserId = new Map<number, string>();
@@ -436,7 +437,7 @@ export async function promoteToMemory(
 		}
 	}
 
-	const includeSpeakerRefs = chatId < 0 || speakerRefByUserId.size > 1;
+	const includeSpeakerRefs = isGroupId(chatId) || speakerRefByUserId.size > 1;
 	const speakers: ExtractionSpeaker[] = includeSpeakerRefs
 		? [...speakerRefByUserId.entries()].map(([uid, ref]) => {
 				const name = speakerCanonicalByUserId.get(uid) ?? "User";

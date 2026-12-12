@@ -8,10 +8,6 @@ import {
 	withDeadline,
 } from "../src/operation-deadline.ts";
 import * as modes from "../src/prompt/modes.ts";
-import {
-	defaultResponseDependencies,
-	sendResponse,
-} from "../src/response-processor.ts";
 import { FalSttProvider } from "../src/stt/fal.ts";
 import { GeminiSttProvider } from "../src/stt/gemini.ts";
 import { LemonFoxSttProvider } from "../src/stt/lemonfox.ts";
@@ -21,6 +17,10 @@ import { FalTtsProvider } from "../src/tts/fal.ts";
 import { InworldTtsProvider } from "../src/tts/inworld.ts";
 import { LemonFoxTtsProvider } from "../src/tts/lemonfox.ts";
 import { OpenAITtsProvider } from "../src/tts/openai.ts";
+import {
+	defaultResponseDependencies,
+	sendResponse,
+} from "./helpers/telegram-delivery.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
 const originalFetch = globalThis.fetch;

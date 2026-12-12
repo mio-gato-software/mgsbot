@@ -20,6 +20,7 @@ import {
 	matchingPreferences,
 	type RequestIdentity,
 } from "../src/commitments/store.ts";
+import { deliverScheduledMessage } from "./helpers/telegram-delivery.ts";
 
 let root: string;
 let store: CommitmentStore;
@@ -75,6 +76,26 @@ afterEach(async () => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
+});
+
+test("a text-only channel rejects image delivery before saving any part of a batch", async () => {
+	const result = await handleCommitmentRequest(
+		{ ...input, supportsImages: false },
+		{
+			store,
+			now: () => now,
+			interpret: async () =>
+				plan([
+					action(),
+					{
+						...action("22:00"),
+						format: { delivery: "image_only", description: "Scoreboard" },
+					},
+				]),
+		},
+	);
+	expect(result).toContain("cannot deliver images");
+	expect((await store.read()).tasks).toHaveLength(0);
 });
 
 test("two requested times are persisted atomically, finite, source-complete and idempotent", async () => {
@@ -1000,7 +1021,7 @@ test("manual execution rejects wrong-chat, inactive and fabricated targets and f
 
 test("chat conversation delivers the scheduled report image directly and resumes ordinary chat", async () => {
 	const { processConversation, defaultConversationDependencies } = await import(
-		"../src/conversation.ts"
+		"../src/adapters/telegram/conversation.ts"
 	);
 	const { makeMockContext } = await import("./helpers/telegram-mock.ts");
 	const { backgroundTasks } = await import("../src/background-tasks.ts");
@@ -1376,7 +1397,7 @@ test("a mobile image-only report survives separate chat edits, clock changes, re
 	const {
 		generateScheduledDelivery,
 		runScheduledTasks,
-		deliverScheduledMessage,
+
 		scheduledGenerationServices,
 	} = await import("../src/commitments/runner.ts");
 	const { generateScheduledImage } = await import(

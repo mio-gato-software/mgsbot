@@ -1,6 +1,6 @@
 {
 	"name": "mgsbot",
-	"description": "Conversational Telegram bot with long-term memory, emergent personality, and multi-modal capabilities",
+	"description": "Conversational assistant with long-term memory and Telegram, console and WhatsApp clients",
 	"version": "1.5.8",
 	"author": "Mio Gato Software",
 	"license": "MIT",

@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Bot } from "grammy";
 import {
+	registerUpdateProcessing,
+	startBotRunner,
+} from "../src/adapters/telegram/update-processing.ts";
+import {
 	cancelActiveOperations,
 	currentOperationSignal,
 	withDeadline,
 } from "../src/operation-deadline.ts";
 import { isRuntimeHealthy, RuntimeHealth } from "../src/runtime-health.ts";
-import {
-	registerUpdateProcessing,
-	startBotRunner,
-} from "../src/update-processing.ts";
 
 let previousOwner: string | undefined;
 let previousGroup: string | undefined;
@@ -369,7 +369,7 @@ test("polling advances only after admission and shutdown leaves the next turn fo
 });
 
 test("a failed inbox batch rolls back, interrupted work is suppressed and permissions are rechecked", async () => {
-	const { UpdateInbox } = await import("../src/update-inbox.ts");
+	const { UpdateInbox } = await import("../src/adapters/telegram/inbox.ts");
 	const { memoryPath } = await import("../src/runtime-paths.ts");
 	const path = memoryPath("isolated-inbox.sqlite");
 	const batch = [
@@ -401,7 +401,7 @@ test("a failed inbox batch rolls back, interrupted work is suppressed and permis
 });
 
 test("a process exit after admission only replays untouched updates", async () => {
-	const { UpdateInbox } = await import("../src/update-inbox.ts");
+	const { UpdateInbox } = await import("../src/adapters/telegram/inbox.ts");
 	const { memoryPath } = await import("../src/runtime-paths.ts");
 	const path = memoryPath("crash-inbox.sqlite");
 	const batch = [update(41, 100, "started"), update(42, 100, "queued")];
@@ -411,7 +411,7 @@ test("a process exit after admission only replays untouched updates", async () =
 			"--no-env-file",
 			"-e",
 			`
- import {UpdateInbox} from "./src/update-inbox.ts";
+ import {UpdateInbox} from "./src/adapters/telegram/inbox.ts";
  const inbox=new UpdateInbox(42,${JSON.stringify(path)});
  inbox.admit(${JSON.stringify(batch)},()=>true);
  if(inbox.start(41))process.exit(21);

@@ -6,7 +6,7 @@ export const CHECK_INS_PATH = memoryPath("check-ins.json");
 const reservations = new Set<number>();
 
 // The scheduler is single-process. A competing tick skips this chat immediately.
-// Each sender still writes its own durable intent before contacting Telegram.
+// Each sender still writes its own durable intent before contacting the channel.
 export function reserveProactive(chatId: number) {
 	if (reservations.has(chatId)) return;
 	reservations.add(chatId);

@@ -1,14 +1,17 @@
 import { unlink } from "node:fs/promises";
-import type { Context } from "grammy";
-import { InputFile } from "grammy";
-import type { ReactionTypeEmoji } from "grammy/types";
 import { getBaseImagePath } from "./appearance.ts";
 import type { ChatActionHandle } from "./chat-actions.ts";
 import { getBotName, loadConfig } from "./config.ts";
+import {
+	deliver,
+	type MessageId,
+	sendText,
+	type TurnContext,
+} from "./contracts/messaging.ts";
+import { cleanupFile, downloadImage } from "./core/media.ts";
 import { editImage, generateImage } from "./image/index.ts";
 import { getWeekStart } from "./image-scheduler.ts";
 import { log } from "./logger.ts";
-import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
 import { loadSensory, saveSensory, withChatLock } from "./memory/index.ts";
 import {
 	currentOperationSignal,
@@ -20,13 +23,12 @@ import {
 	isFullAccessActive,
 	isSimpleAssistantMode,
 } from "./prompt/modes.ts";
-import { buildReplyOptions, parseResponse } from "./response-plan.ts";
-import { withMarkdownFallback } from "./telegram-delivery.ts";
+import { parseResponse } from "./response-plan.ts";
+
 import { textToSpeech } from "./tts/index.ts";
 import type { DeliveredSelfie, SensoryBuffer } from "./types.ts";
 
 export {
-	buildReplyOptions,
 	extractQuoteReplyMarker,
 	IMAGE_EDIT_MARKER_REGEX,
 	IMAGE_MARKER_REGEX,
@@ -37,7 +39,7 @@ export {
 } from "./response-plan.ts";
 
 export interface SendResponseOptions {
-	ctx: Context;
+	ctx: TurnContext;
 	responseText: string;
 	lastSelfie?: DeliveredSelfie;
 	requestText?: string;
@@ -55,8 +57,8 @@ export interface SendResponseOptions {
 }
 
 export interface SendResponseResult {
-	telegramMessageId?: number;
-	preparedPhotoId?: number;
+	messageId?: MessageId;
+	preparedPhotoId?: MessageId;
 	cleanedText: string;
 	bufferDirty: boolean;
 	sent: boolean;
@@ -65,7 +67,7 @@ export interface SendResponseResult {
 export interface ResponseDependencies {
 	generateImage: typeof generateImage;
 	editImage: typeof editImage;
-	downloadImage: typeof downloadImageByFileId;
+	downloadImage: typeof downloadImage;
 	textToSpeech: typeof textToSpeech;
 	baseImage: typeof getBaseImagePath;
 	fullAccess: typeof isFullAccessActive;
@@ -73,34 +75,23 @@ export interface ResponseDependencies {
 export const defaultResponseDependencies: ResponseDependencies = {
 	generateImage,
 	editImage,
-	downloadImage: downloadImageByFileId,
+	downloadImage,
 	textToSpeech,
 	baseImage: getBaseImagePath,
 	fullAccess: isFullAccessActive,
 };
 
-/** Only formatting errors warrant a plain-text fallback; transport failures propagate. */
-export async function sendTextReply(
-	ctx: Context,
+async function sendTextReply(
+	ctx: TurnContext,
 	text: string,
-	replyOptions: ReturnType<typeof buildReplyOptions> = {},
-): Promise<number | undefined> {
-	let firstId: number | undefined;
-	for (let offset = 0; offset < text.length; ) {
-		let end = Math.min(offset + 4000, text.length);
-		// Avoid cutting a UTF-16 surrogate pair across messages.
-		if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1] ?? "")) end--;
-		const chunk = text.slice(offset, end);
-		const delivered = await withMarkdownFallback((parseMode) =>
-			ctx.reply(chunk, {
-				...replyOptions,
-				...(parseMode ? { parse_mode: parseMode } : {}),
-			}),
-		);
-		firstId ??= delivered?.message_id;
-		offset = end;
-	}
-	return firstId;
+	quote?: MessageId,
+) {
+	return (
+		await sendText(ctx.delivery, ctx.chatId, text, "reply", {
+			quote,
+			formatted: true,
+		})
+	).messageId;
 }
 
 async function preparePhoto(
@@ -108,7 +99,7 @@ async function preparePhoto(
 	plan: ReturnType<typeof parseResponse>,
 	dependencies: ResponseDependencies,
 ): Promise<
-	{ photo: InputFile | string; self: boolean; description: string } | undefined
+	{ photo: Buffer | string; self: boolean; description: string } | undefined
 > {
 	const { chatAction, ctx, lastSelfie, userImagePath } = options;
 	const followUp = plan.selfieFollowUp;
@@ -122,8 +113,7 @@ async function preparePhoto(
 			};
 		}
 		const { filePath } = await dependencies.downloadImage(
-			ctx.api,
-			ctx.api.token,
+			ctx.delivery,
 			lastSelfie.fileId,
 		);
 		try {
@@ -132,7 +122,7 @@ async function preparePhoto(
 				filePath,
 			);
 			return {
-				photo: new InputFile(image, "selfie.png"),
+				photo: image,
 				self: true,
 				description: `Sent another take of the same selfie: ${followUp.prompt}`,
 			};
@@ -152,7 +142,7 @@ async function preparePhoto(
 				? await dependencies.editImage(prompt, userImagePath)
 				: await dependencies.generateImage(prompt, reference ?? undefined);
 		return {
-			photo: new InputFile(image, `${getBotName().toLowerCase()}.png`),
+			photo: image,
 			self,
 			description: `${self ? "Selfie" : "Image"} sent: ${prompt}`,
 		};
@@ -173,46 +163,59 @@ export async function sendResponse(
 		shouldGenImage,
 		allowPhotoRequest,
 	} = options;
+	const { delivery, chatId, turn } = ctx;
+	const caps = delivery.capabilities;
 	const plan = parseResponse(options.responseText, {
-		allowImages: capabilities.media && (shouldGenImage || allowPhotoRequest),
-		allowImageEdits: capabilities.media && !!userImagePath,
-		allowSpeech: !isSimpleAssistantMode,
-		hasDeliveredSelfie: !!options.lastSelfie && !isSimpleAssistantMode,
+		allowImages:
+			caps.images &&
+			capabilities.media &&
+			(shouldGenImage || allowPhotoRequest),
+		allowImageEdits: caps.images && capabilities.media && !!userImagePath,
+		allowSpeech: caps.voiceMessages && !isSimpleAssistantMode,
+		hasDeliveredSelfie:
+			caps.images && !!options.lastSelfie && !isSimpleAssistantMode,
 	});
-	const replyOptions = buildReplyOptions({
-		isGroup: options.isGroup,
-		messageId: ctx.message?.message_id,
-		quoteReplyRequested: plan.quoteReplyRequested,
-	});
+	const quote =
+		options.isGroup && plan.quoteReplyRequested && caps.quotedReplies
+			? turn.messageId
+			: undefined;
+	const sendPhoto = (
+		image: Buffer | string,
+		filename: string,
+		caption?: string,
+	) =>
+		deliver(
+			delivery,
+			chatId,
+			{ kind: "image", image, filename, caption, quote },
+			"reply",
+		);
 	let sent = false;
 	let bufferDirty = false;
-	if (options.preparedImageOnly && !options.preparedImage)
+	if (options.preparedImageOnly && (!options.preparedImage || !caps.images))
 		throw new Error("Image-only report has no prepared image");
-	if (options.preparedImage && capabilities.media) {
+	if (options.preparedImage && caps.images && capabilities.media) {
 		chatAction?.update("upload_photo");
-		const photo = await ctx.replyWithPhoto(
-			new InputFile(options.preparedImage, "report.png"),
-			{
-				caption:
-					!options.preparedImageOnly && plan.text.length <= 1000
-						? plan.text || undefined
-						: undefined,
-				...replyOptions,
-			},
+		const photo = await sendPhoto(
+			options.preparedImage,
+			"report.png",
+			!options.preparedImageOnly && plan.text.length <= caps.maxCaptionLength
+				? plan.text || undefined
+				: undefined,
 		);
-		if (!options.preparedImageOnly && plan.text.length > 1000)
-			await sendTextReply(ctx, plan.text, replyOptions);
+		if (!options.preparedImageOnly && plan.text.length > caps.maxCaptionLength)
+			await sendTextReply(ctx, plan.text, quote);
 		return {
 			sent: true,
 			cleanedText: plan.text,
 			bufferDirty: false,
-			preparedPhotoId: photo.message_id,
-			telegramMessageId: photo.message_id,
+			preparedPhotoId: photo.messageId,
+			messageId: photo.messageId,
 		};
 	}
-	if (plan.reaction) {
+	if (plan.reaction && caps.reactions && delivery.react && turn.messageId) {
 		try {
-			await ctx.react(plan.reaction as ReactionTypeEmoji["emoji"]);
+			await delivery.react(chatId, turn.messageId, plan.reaction);
 			sent = true;
 		} catch (error) {
 			log.error("[reaction] Failed:", error);
@@ -238,31 +241,34 @@ export async function sendResponse(
 				loadConfig().language === "en"
 					? "I couldn't make another shot from that photo. Can we try again?"
 					: "No pude hacer otra toma a partir de esa foto. ¿Lo intentamos de nuevo?";
-			const telegramMessageId = await sendTextReply(ctx, text, replyOptions);
+			const messageId = await sendTextReply(ctx, text, quote);
 			return {
 				sent: true,
 				cleanedText: text,
 				bufferDirty: false,
-				telegramMessageId,
+				messageId,
 			};
 		}
 		if (prepared) {
 			const { photo, self, description } = prepared;
-			const delivered = await ctx.replyWithPhoto(photo, {
-				caption: plan.text.length <= 1000 ? plan.text || undefined : undefined,
-				...replyOptions,
-			});
-			const fileId = delivered.photo?.at(-1)?.file_id;
-			const requestMessageId = ctx.message?.message_id;
+			const delivered = await sendPhoto(
+				photo,
+				`${getBotName().toLowerCase()}.png`,
+				plan.text.length <= caps.maxCaptionLength
+					? plan.text || undefined
+					: undefined,
+			);
+			const fileId = delivered.fileId;
+			const requestMessageId = turn.messageId;
 			const receipt =
-				self && fileId && requestMessageId
+				self && fileId && requestMessageId && delivered.messageId
 					? {
 							fileId,
-							messageId: delivered.message_id,
+							messageId: delivered.messageId,
 							requestMessageId,
-							requesterId: ctx.from?.id,
+							requesterId: turn.userId,
 							requestText: options.requestText?.slice(0, 1000) ?? "",
-							sentAt: delivered.date * 1000,
+							sentAt: delivered.sentAt ?? Date.now(),
 						}
 					: undefined;
 			const newPhoto = !plan.image?.edit && followUp?.action !== "resend";
@@ -278,30 +284,33 @@ export async function sendResponse(
 				});
 				bufferDirty = true;
 			}
-			if (plan.text.length > 1000)
-				await sendTextReply(ctx, plan.text, replyOptions);
+			if (plan.text.length > caps.maxCaptionLength)
+				await sendTextReply(ctx, plan.text, quote);
 			return {
 				sent: true,
 				cleanedText: self
 					? [plan.text, `[${description}]`].filter(Boolean).join("\n")
 					: plan.text || `[${description}]`,
 				bufferDirty,
-				telegramMessageId: delivered.message_id,
+				messageId: delivered.messageId,
 			};
 		}
 	}
 	if (plan.speech) {
 		let audioPath: string | undefined;
 		let voiceSent = false;
-		let telegramMessageId: number | undefined;
+		let messageId: MessageId | undefined;
 		chatAction?.update("record_voice");
 		try {
 			audioPath = await dependencies.textToSpeech(plan.speech);
-			const delivered = await ctx.replyWithVoice(
-				new InputFile(audioPath),
-				replyOptions,
-			);
-			telegramMessageId = delivered?.message_id;
+			messageId = (
+				await deliver(
+					delivery,
+					chatId,
+					{ kind: "voice", path: audioPath, quote },
+					"reply",
+				)
+			).messageId;
 			voiceSent = true;
 		} catch (error) {
 			throwIfOperationCancelled(error);
@@ -314,31 +323,31 @@ export async function sendResponse(
 		}
 		if (voiceSent) {
 			if (plan.textOutsideSpeech)
-				await sendTextReply(ctx, plan.textOutsideSpeech, replyOptions);
+				await sendTextReply(ctx, plan.textOutsideSpeech, quote);
 			if (process.env.SHOW_TRANSCRIPTION === "true")
-				await ctx
-					.reply(`📝 ${plan.speech}`, replyOptions)
-					.catch((error) =>
-						log.warn("[TTS] Transcription display failed:", error),
-					);
+				await sendText(delivery, chatId, `📝 ${plan.speech}`, "reply", {
+					quote,
+				}).catch((error) =>
+					log.warn("[TTS] Transcription display failed:", error),
+				);
 		} else {
-			telegramMessageId = await sendTextReply(ctx, plan.text, replyOptions);
+			messageId = await sendTextReply(ctx, plan.text, quote);
 		}
 		return {
 			sent: true,
 			cleanedText: plan.text,
 			bufferDirty,
-			telegramMessageId,
+			messageId,
 		};
 	}
 	if (plan.text) {
 		chatAction?.update("typing");
-		const telegramMessageId = await sendTextReply(ctx, plan.text, replyOptions);
+		const messageId = await sendTextReply(ctx, plan.text, quote);
 		return {
 			sent: true,
 			cleanedText: plan.text,
 			bufferDirty,
-			telegramMessageId,
+			messageId,
 		};
 	}
 	return sent ? { sent, cleanedText: plan.text, bufferDirty } : null;

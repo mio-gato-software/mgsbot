@@ -5,12 +5,12 @@ import { join } from "node:path";
 import * as core from "../src/ai/core.ts";
 import { localTime } from "../src/commitments/calendar.ts";
 import {
-	deliverScheduledMessage,
 	type RunnerServices,
 	runScheduledTasks,
 } from "../src/commitments/runner.ts";
 import { interpretationSchema } from "../src/commitments/schema.ts";
 import { CommitmentStore } from "../src/commitments/store.ts";
+import { deliverScheduledMessage } from "./helpers/telegram-delivery.ts";
 
 let root: string;
 let now: number;

@@ -1,8 +1,7 @@
 import type { Bot } from "grammy";
-import { errorSummary } from "./alerts.ts";
-import { setBotOff } from "./bot-state.ts";
-import { isGroupChat } from "./handlers/telegram-context.ts";
-import { log } from "./logger.ts";
+import { errorSummary } from "../../alerts.ts";
+import { setBotOff } from "../../bot-state.ts";
+import { log } from "../../logger.ts";
 import {
 	decayConfidence,
 	loadSensory,
@@ -10,16 +9,20 @@ import {
 	saveSensory,
 	searchActiveSemanticFacts,
 	withChatLock,
-} from "./memory/index.ts";
-import { capabilities } from "./prompt/modes.ts";
+} from "../../memory/index.ts";
+import { capabilities } from "../../prompt/modes.ts";
 import {
 	CHAT_PROVIDER_NAMES,
 	findEnvCaseMismatches,
 	formatProviderCommandStatus,
 	isChatProviderName,
-} from "./provider-options.ts";
-import { getChatProviderInfo, switchChatProvider } from "./providers/index.ts";
-import { parseEnvFile, truncateText } from "./utils.ts";
+} from "../../provider-options.ts";
+import {
+	getChatProviderInfo,
+	switchChatProvider,
+} from "../../providers/index.ts";
+import { parseEnvFile, truncateText } from "../../utils.ts";
+import { isGroupChat } from "./telegram-context.ts";
 
 const ALLOWED_GROUP_ID = Number(process.env.ALLOWED_GROUP_ID);
 const MEMORY_REPLY_LIMIT = 4000;

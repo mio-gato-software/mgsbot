@@ -1,4 +1,3 @@
-import type { Api } from "grammy";
 import { generateResponse } from "./ai/core.ts";
 import { extractFollowUps, matchFollowUpTopics } from "./ai/evaluation.ts";
 import { trackBackground } from "./background-tasks.ts";
@@ -9,6 +8,12 @@ import {
 	isReasonableHour,
 } from "./bot-time.ts";
 import { pulseTypingBeforeSend } from "./chat-actions.ts";
+import {
+	DeliveryDenied,
+	type MessagingPort,
+	sendText,
+} from "./contracts/messaging.ts";
+import { access, isGroupId } from "./core/access.ts";
 import { log } from "./logger.ts";
 import {
 	addMessageToSensory,
@@ -23,10 +28,7 @@ import { lastCheckIn, reserveProactive } from "./proactive-delivery.ts";
 import { capabilities } from "./prompt/modes.ts";
 import type { ChatMessage } from "./providers/types.ts";
 import { memoryPath } from "./runtime-paths.ts";
-import {
-	isTelegramRejection,
-	withMarkdownFallback,
-} from "./telegram-delivery.ts";
+
 import type { ConversationMessage, FollowUp } from "./types.ts";
 
 export const FOLLOW_UPS_PATH = memoryPath("follow-ups.json");
@@ -224,8 +226,8 @@ async function generateFollowUpMessage(followUp: FollowUp): Promise<string> {
 function isCurrentOwnerChat(chatId: number): boolean {
 	return (
 		Number.isSafeInteger(chatId) &&
-		chatId > 0 &&
-		chatId === Number(process.env.OWNER_USER_ID)
+		!isGroupId(chatId) &&
+		chatId === access().directChatId
 	);
 }
 
@@ -257,7 +259,7 @@ export async function deferCheckIn(chatId: number, now: number) {
 let followUpTickRunning = false;
 
 export async function checkAndSendFollowUps(
-	api: Api,
+	api: MessagingPort,
 	isBotOff: () => boolean,
 	isSleepingHour: () => boolean,
 	dependencies: {
@@ -285,7 +287,7 @@ export async function checkAndSendFollowUps(
 			if (expireStaleFollowUps(all, now)) await saveFollowUps(all);
 			return nextDue(all, now);
 		});
-		if (!followUp) return;
+		if (!followUp || !api.canSend(followUp.chatId, "proactive")) return;
 
 		const update = (change: (current: FollowUp, all: FollowUp[]) => boolean) =>
 			withFollowUpsLock(async () => {
@@ -369,12 +371,12 @@ export async function checkAndSendFollowUps(
 			});
 			if (!reserved) return;
 			reservation = attemptedAt;
-			const delivered = await withMarkdownFallback((parseMode) =>
-				api.sendMessage(
-					followUp.chatId,
-					message,
-					parseMode ? { parse_mode: parseMode } : {},
-				),
+			const delivered = await sendText(
+				api,
+				followUp.chatId,
+				message,
+				"proactive",
+				{ formatted: true },
 			);
 			await update((current) => {
 				if (current.deliveryUnconfirmedAt !== attemptedAt) return false;
@@ -388,7 +390,7 @@ export async function checkAndSendFollowUps(
 				role: "model",
 				content: message,
 				timestamp: clock(),
-				telegramMessageId: delivered?.message_id,
+				messageId: delivered.messageId,
 			};
 			await withChatLock(followUp.chatId, async () => {
 				const fresh = await loadSensory(followUp.chatId);
@@ -404,7 +406,7 @@ export async function checkAndSendFollowUps(
 			await update((current) => {
 				if (reservation !== undefined) {
 					if (
-						!isTelegramRejection(error) ||
+						!(error instanceof DeliveryDenied || api.rejected?.(error)) ||
 						current.deliveryUnconfirmedAt !== reservation
 					)
 						return false;

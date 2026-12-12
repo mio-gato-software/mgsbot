@@ -5,13 +5,14 @@ import type {
 } from "./commitments/requests.ts";
 import type { ScheduledTask } from "./commitments/schema.ts";
 import type { RequestIdentity } from "./commitments/store.ts";
+import type { MessageId } from "./contracts/messaging.ts";
 import type { ConversationMessage } from "./types.ts";
 
 export interface TurnInput {
 	name: string;
 	userId?: number;
 	username?: string;
-	messageId?: number;
+	messageId?: MessageId;
 	source: "authored" | "transcript" | "forwarded";
 	directUserText?: string;
 	storedUserContent: string;
@@ -22,12 +23,14 @@ export type InputRoute =
 	| {
 			kind: "respond";
 			group: boolean;
+			proactive?: boolean;
+			images?: boolean;
 			alreadyRecorded?: boolean;
 			groupQuestion?: boolean;
 	  };
 type ResponseRoute =
 	| { kind: "conversation" }
-	| { kind: "agenda"; userId: number; messageId: number };
+	| { kind: "agenda"; userId: number; messageId: MessageId };
 
 // This only bounds authorization. The model interprets the full eligible turn.
 export function routeTurn(
@@ -51,7 +54,7 @@ export async function finishTurn(
 	result: {
 		sent: boolean;
 		cleanedText: string;
-		telegramMessageId?: number;
+		messageId?: MessageId;
 	} | null,
 	reportTaskId: string | undefined,
 	record: (message: ConversationMessage) => Promise<void>,
@@ -60,7 +63,7 @@ export async function finishTurn(
 	if (result.cleanedText.trim())
 		await record({
 			role: "model",
-			telegramMessageId: result.telegramMessageId,
+			messageId: result.messageId,
 			content: result.cleanedText,
 			reportTaskId,
 			timestamp: Date.now(),
@@ -74,7 +77,7 @@ interface AgendaResult {
 	taskDelivery?: ScheduledMessage;
 	executedTask?: ScheduledTask;
 	reviewDraft?: ReviewReportDraft;
-	recordReportPhoto?: (messageId: number) => Promise<void>;
+	recordReportPhoto?: (messageId: MessageId) => Promise<void>;
 }
 
 // A draft review may populate the delivery after the main model proposes a lookup.
@@ -89,6 +92,7 @@ export async function prepareAgenda(
 		chatId: number;
 		messages: ConversationMessage[];
 		agenda: boolean;
+		supportsImages?: boolean;
 		referenceImage?: RequestIdentity["referenceImage"];
 		describeLayout?: () => Promise<string>;
 		reportFailure: (error: unknown) => Promise<string>;
@@ -107,6 +111,7 @@ export async function prepareAgenda(
 					{
 						chatId,
 						userId: route.userId,
+						...(input.supportsImages === false && { supportsImages: false }),
 						userName: turn.name,
 						messageId: route.messageId,
 						text: turn.directUserText ?? "",

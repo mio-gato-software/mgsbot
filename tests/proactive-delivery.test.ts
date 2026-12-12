@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFile, unlink } from "node:fs/promises";
 import type { Api } from "grammy";
+import { telegramDelivery } from "../src/adapters/telegram/delivery.ts";
 import { botNow, getWeekStart } from "../src/bot-time.ts";
 import { checkAndSendCheckIns } from "../src/check-ins.ts";
 import {
@@ -73,13 +74,13 @@ async function history(
 }
 function apiWithFailure(error?: Error) {
 	const calls: Array<unknown> = [];
-	const api = {
+	const api = telegramDelivery({
 		sendMessage: async (_chat: number, _text: string, options: unknown) => {
 			calls.push(options);
 			if (error && calls.length === 1) throw error;
 			return { message_id: calls.length };
 		},
-	} as unknown as Api;
+	} as unknown as Api);
 	return { api, calls };
 }
 beforeEach(async () => {
@@ -384,14 +385,14 @@ for (const first of ["check-in", "follow-up"]) {
 		const sent: string[] = [];
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const api = {
+		const api = telegramDelivery({
 			sendMessage: async (_: number, text: string) => {
 				sent.push(text);
 				entered.resolve();
 				await release.promise;
 				return { message_id: 1 };
 			},
-		} as unknown as Api;
+		} as unknown as Api);
 		const check = () =>
 			checkAndSendCheckIns(
 				api,

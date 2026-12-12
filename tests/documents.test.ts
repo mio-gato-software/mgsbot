@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { analyzePdfPrompt } from "../src/ai/documents.ts";
 import {
 	buildTextAttachmentContent,
 	isPdfDocument,
 	isTextDocument,
 	MAX_TEXT_ATTACHMENT_CHARS,
-} from "../src/handlers/document.ts";
+} from "../src/adapters/telegram/document.ts";
 import {
 	MAX_TEXT_ATTACHMENT_BYTES,
 	readTextAttachmentBytes,
-} from "../src/media-handlers.ts";
+} from "../src/adapters/telegram/media-handlers.ts";
+import { analyzePdfPrompt } from "../src/ai/documents.ts";
 
 describe("PDF document detection", () => {
 	test("accepts the PDF MIME type", () => {

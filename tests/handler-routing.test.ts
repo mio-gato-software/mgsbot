@@ -3,17 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Bot, Context } from "grammy";
-import * as classifiers from "../src/ai/classifiers.ts";
-import { getOpenAIClient } from "../src/ai/openai-client.ts";
-import * as config from "../src/config.ts";
-import * as conversation from "../src/conversation.ts";
-import { isGroupChat } from "../src/conversation.ts";
-import {
-	canAutoReplyInGroup,
-	registerGroupAutoReply,
-	resetGroupState,
-} from "../src/group-state.ts";
-import { classifyGroupTurn } from "../src/handlers/routing.ts";
+import * as conversation from "../src/adapters/telegram/conversation.ts";
+import { isGroupChat } from "../src/adapters/telegram/conversation.ts";
 import {
 	buildGroupResponseOptions,
 	buildPassiveVoiceContent,
@@ -25,8 +16,17 @@ import {
 	isUsableTranscription,
 	registerHandlers,
 	shouldTranscribePassiveGroupVoice,
-} from "../src/handlers.ts";
-import * as media from "../src/media-handlers.ts";
+} from "../src/adapters/telegram/handlers.ts";
+import * as media from "../src/adapters/telegram/media-handlers.ts";
+import { classifyGroupTurn } from "../src/adapters/telegram/routing.ts";
+import * as classifiers from "../src/ai/classifiers.ts";
+import { getOpenAIClient } from "../src/ai/openai-client.ts";
+import * as config from "../src/config.ts";
+import {
+	canAutoReplyInGroup,
+	registerGroupAutoReply,
+	resetGroupState,
+} from "../src/group-state.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 

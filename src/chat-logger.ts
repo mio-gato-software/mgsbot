@@ -2,11 +2,12 @@ import { constants } from "node:fs";
 import { mkdir, open, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { botNow } from "./bot-time.ts";
+import { channelRoot } from "./channel-settings.ts";
 import { getBotName } from "./config.ts";
 import { log } from "./logger.ts";
 import { capabilities } from "./prompt/modes.ts";
 
-const LOGS_DIR = process.env.CHAT_LOG_DIR?.trim() || "./logs";
+const LOGS_DIR = channelRoot(process.env.CHAT_LOG_DIR?.trim() || "./logs");
 const enabled =
 	capabilities.durableMemory && process.env.ENABLE_CHAT_LOG === "true";
 

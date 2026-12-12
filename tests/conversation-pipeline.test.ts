@@ -1,12 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { backgroundTasks } from "../src/background-tasks.ts";
-import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
 import {
 	type ConversationDependencies,
 	defaultConversationDependencies,
 	observeConversationTurn,
 	processConversation,
-} from "../src/conversation.ts";
+} from "../src/adapters/telegram/conversation.ts";
+import { backgroundTasks } from "../src/background-tasks.ts";
+import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
 import { RECENT_IMAGE_MAX_AGE_MS } from "../src/image-context.ts";
 import * as imageScheduler from "../src/image-scheduler.ts";
 import {
@@ -59,7 +59,7 @@ test("a complete turn sends and persists the same reply", async () => {
 	expect(
 		(await loadSensory(chatId)).messages.map((message) => message.role),
 	).toEqual(["user", "model"]);
-	expect((await loadSensory(chatId)).messages[1]?.telegramMessageId).toBe(2);
+	expect((await loadSensory(chatId)).messages[1]?.messageId).toBe(2);
 });
 test("a Telegram delivery failure never records an unsent bot reply", async () => {
 	const { ctx } = makeMockContext({ chatId: ++chatId });

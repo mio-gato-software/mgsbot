@@ -1,26 +1,26 @@
 // Photo message handler.
 import type { Bot, Context } from "grammy";
-import { describeImage } from "../ai/vision.ts";
-import { isBotOff, isSleepingHour } from "../bot-state.ts";
-import { startChatAction } from "../chat-actions.ts";
-import { loadConfig } from "../config.ts";
+import { describeImage } from "../../ai/vision.ts";
+import { isBotOff, isSleepingHour } from "../../bot-state.ts";
+import { startChatAction } from "../../chat-actions.ts";
+import { loadConfig } from "../../config.ts";
+import { log } from "../../logger.ts";
+import { isTimeoutError } from "../../operation-deadline.ts";
+import { isSimpleAssistantMode } from "../../prompt/modes.ts";
+import { createChatProvider } from "../../providers/index.ts";
+import {
+	type MediaAttachment,
+	supportsInlineImages,
+} from "../../providers/types.ts";
+import type { MentionType } from "../../types.ts";
 import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
 	processConversation,
-} from "../conversation.ts";
-import { getMessageImage } from "../image-context.ts";
-import { log } from "../logger.ts";
-import { cleanupFile, downloadImageByFileId } from "../media-handlers.ts";
-import { isTimeoutError } from "../operation-deadline.ts";
-import { isSimpleAssistantMode } from "../prompt/modes.ts";
-import { createChatProvider } from "../providers/index.ts";
-import {
-	type MediaAttachment,
-	supportsInlineImages,
-} from "../providers/types.ts";
-import type { MentionType } from "../types.ts";
+} from "./conversation.ts";
+import { getMessageImage } from "./images.ts";
+import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
 import {
 	buildReplyAwareTextContent,
 	getTelegramReplyContext,

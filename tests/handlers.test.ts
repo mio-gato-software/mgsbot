@@ -3,7 +3,7 @@ import {
 	buildReplyAwareTextContent,
 	isSleepingHour,
 	type TelegramReplyContext,
-} from "../src/handlers.ts";
+} from "../src/adapters/telegram/handlers.ts";
 import { memoryPath } from "../src/runtime-paths.ts";
 
 describe("isSleepingHour", () => {
@@ -16,7 +16,7 @@ describe("isSleepingHour", () => {
 // in unit tests. We test the exported function signature exists.
 describe("detectMentionType", () => {
 	test("is exported from handlers", async () => {
-		const mod = await import("../src/handlers.ts");
+		const mod = await import("../src/adapters/telegram/handlers.ts");
 		expect(typeof mod.detectMentionType).toBe("function");
 	});
 });
@@ -117,7 +117,9 @@ describe("atomicWriteFile", () => {
 
 test("paused messages stop before handlers that download or analyze media", async () => {
 	const { setBotOff } = await import("../src/bot-state.ts");
-	const { pausedMessageMiddleware } = await import("../src/handlers.ts");
+	const { pausedMessageMiddleware } = await import(
+		"../src/adapters/telegram/handlers.ts"
+	);
 	const { makeMockContext } = await import("./helpers/telegram-mock.ts");
 	setBotOff(true);
 	try {

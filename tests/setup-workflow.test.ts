@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { processSetupConversation } from "../src/adapters/telegram/setup.ts";
 import * as core from "../src/ai/core.ts";
 import { type BotConfig, loadConfig, saveConfig } from "../src/config.ts";
 import { loadSensory } from "../src/memory/sensory.ts";
@@ -9,7 +10,6 @@ import {
 	withDeadline,
 } from "../src/operation-deadline.ts";
 import { memoryPath } from "../src/runtime-paths.ts";
-import { processSetupConversation } from "../src/setup.ts";
 import { loadEnvIntoProcess } from "../src/utils.ts";
 import { buildWizardEnv } from "../src/wizard.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";

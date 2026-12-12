@@ -200,7 +200,7 @@ test("memory command bounds ambiguous matches and reports sanitized storage erro
 			),
 		);
 		const script = `
-			import { registerCommands } from "./src/commands.ts";
+			import { registerCommands } from "./src/adapters/telegram/commands.ts";
 			let handle;
 			registerCommands({command(name, fn) { if (name === "memories") handle = fn; }});
 			await handle({chat: {type: "private"}, match: "forget demofact", reply: async (text) => console.log(text)});

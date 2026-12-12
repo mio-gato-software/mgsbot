@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { deliverScheduledMessage } from "../src/commitments/delivery.ts";
+import { deliverScheduledMessage } from "./helpers/telegram-delivery.ts";
 
 type DeliveryApi = Parameters<typeof deliverScheduledMessage>[0];
 

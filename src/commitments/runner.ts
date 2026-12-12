@@ -1,4 +1,3 @@
-import type { Api } from "grammy";
 import { z } from "zod";
 import { generateBackgroundResponse, generateResponse } from "../ai/core.ts";
 import { parseModelJson } from "../ai/model-json.ts";
@@ -7,6 +6,7 @@ import { alertOwner, errorSummary } from "../alerts.ts";
 import { trackBackground } from "../background-tasks.ts";
 import { BOT_TZ } from "../bot-time.ts";
 import { logBotMessage } from "../chat-logger.ts";
+import { type MessagingPort, sendText } from "../contracts/messaging.ts";
 import { log } from "../logger.ts";
 import { withChatLock } from "../memory/locks.ts";
 import { drainPromotionSpool } from "../memory/promotion.ts";
@@ -36,7 +36,7 @@ import {
 } from "./calendar.ts";
 import { deliverScheduledMessage, type ScheduledMessage } from "./delivery.ts";
 import { generateScheduledImage } from "./image.ts";
-import { renewalButtons, runRenewalNotices } from "./renewal.ts";
+import { renewalChoices, runRenewalNotices } from "./renewal.ts";
 import { allowedCommitmentChat, commitmentsEnabled } from "./requests.ts";
 import { MAX_SCHEDULED_REPORT_CHARS, type ScheduledTask } from "./schema.ts";
 import { searchWithPreferences } from "./search.ts";
@@ -54,7 +54,7 @@ const LEASE_MS = 15 * 60000;
 
 export { deliverScheduledMessage, type ScheduledMessage } from "./delivery.ts";
 
-const REPORT_TEXT_CONTRACT = `INTERNAL REPORT DATA STAGE: Return the complete factual report as plain text, including every requested section and uncertainty. The saved task's image-only delivery requirement controls a later renderer and Telegram delivery, not this internal output. That renderer needs your factual text even when the user must receive only an image. Do not return an image prompt, [IMAGE: ...], [IMAGE_SELF: ...], [IMAGE_EDIT: ...], or other delivery markers. Research lookup blocks remain allowed when more evidence is needed. Never replace factual data with visual design instructions.`;
+const REPORT_TEXT_CONTRACT = `INTERNAL REPORT DATA STAGE: Return the complete factual report as plain text, including every requested section and uncertainty. The saved task's image-only delivery requirement controls a later renderer and the channel delivery, not this internal output. That renderer needs your factual text even when the user must receive only an image. Do not return an image prompt, [IMAGE: ...], [IMAGE_SELF: ...], [IMAGE_EDIT: ...], or other delivery markers. Research lookup blocks remain allowed when more evidence is needed. Never replace factual data with visual design instructions.`;
 
 /** Repair a delivery-format violation before factual review, using the same evidence
  * and model. Parsing protocol markers is format validation, not intent detection. */
@@ -378,7 +378,7 @@ export async function observeScheduledEvent(
 	return { evidence, checkedAt, persona };
 }
 
-/** Prepare every required artifact before persisting send intent or contacting Telegram. */
+/** Prepare every required artifact before persisting send intent or contacting the channel. */
 export async function generateScheduledDelivery(
 	task: ScheduledTask,
 	services = scheduledGenerationServices,
@@ -651,7 +651,10 @@ async function runOccurrence(
 				task.lastOccurrence.status !== "sending"
 			)
 				return false;
-			if (message.image && typeof photoId === "number")
+			if (
+				message.image &&
+				(typeof photoId === "number" || typeof photoId === "string")
+			)
 				rememberReportPhoto(task, photoId);
 			task.lastOccurrence.status = "sent";
 			task.lastMessage = message.text;
@@ -724,7 +727,7 @@ async function runOccurrence(
 	}
 }
 function createSchedulerServices(
-	api: Api,
+	api: MessagingPort,
 	isOff: () => boolean,
 	isSleeping: () => boolean,
 ): RunnerServices {
@@ -738,7 +741,8 @@ function createSchedulerServices(
 		deliver: (chatId, message) => deliverScheduledMessage(api, chatId, message),
 		isOff,
 		isSleeping,
-		isAllowed: allowedCommitmentChat,
+		isAllowed: (chatId) =>
+			allowedCommitmentChat(chatId) && api.canSend(chatId, "scheduled"),
 		alert: (message) => alertOwner("agenda", message),
 		record: async (task, message) => {
 			await withChatLock(task.chatId, async () => {
@@ -756,7 +760,7 @@ function createSchedulerServices(
 	};
 }
 export async function checkAndSendScheduledTasks(
-	api: Api,
+	api: MessagingPort,
 	isOff: () => boolean,
 	isSleeping: () => boolean,
 ) {
@@ -767,7 +771,7 @@ export async function checkAndSendScheduledTasks(
 	);
 }
 export async function checkAndSendRenewals(
-	api: Api,
+	api: MessagingPort,
 	isOff: () => boolean,
 	isSleeping: () => boolean,
 ) {
@@ -775,8 +779,8 @@ export async function checkAndSendRenewals(
 	await runRenewalNotices({
 		...createSchedulerServices(api, isOff, isSleeping),
 		deliver: (task, text) =>
-			api.sendMessage(task.chatId, text, {
-				reply_markup: renewalButtons(task),
+			sendText(api, task.chatId, text, "scheduled", {
+				buttons: renewalChoices(task),
 			}),
 	});
 }

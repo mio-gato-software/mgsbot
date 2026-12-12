@@ -1,3 +1,4 @@
+import { isGroupId } from "../core/access.ts";
 import { generateEmbedding } from "../embeddings.ts";
 import {
 	findMentionedIdentitiesInStore,
@@ -50,7 +51,7 @@ export interface RetrievalResult {
 	groupParticipants?: PromptSpeaker[];
 }
 
-/** Shared memory retrieval for user turns and proactive messages. No Telegram side effects. */
+/** Shared memory retrieval for user turns and proactive messages. No side effects. */
 export async function retrieveMemoryContext(
 	input: RetrievalInput,
 	dependencies = { queryEmbedding: getQueryEmbedding },
@@ -70,7 +71,7 @@ export async function retrieveMemoryContext(
 		loadIdentityStore(),
 	]);
 
-	// Resolve recent speakers by Telegram userId first, falling back to name lookup
+	// Resolve recent speakers by userId first, falling back to name lookup
 	// only when userId is absent (e.g. legacy sensory entries or fixtures).
 	const activeByKey = new Map<string, PromptSpeaker>();
 	const recentWindow = messages.slice(-(input.nameWindow ?? 6));
@@ -124,7 +125,7 @@ export async function retrieveMemoryContext(
 	const subjects = [...new Set([...activeNames, ...mentionedNames])];
 	const subjectUserIds = [...new Set([...activeUserIds, ...mentionedUserIds])];
 
-	const isGroup = chatId < 0;
+	const isGroup = isGroupId(chatId);
 	let currentSpeaker: PromptSpeaker | undefined;
 	if (isGroup && latest) {
 		if (latest.userId !== undefined) {

@@ -1,4 +1,3 @@
-import type { Context } from "grammy";
 import { generateResponse } from "./ai/core.ts";
 import { trackBackground } from "./background-tasks.ts";
 import {
@@ -7,6 +6,7 @@ import {
 	parseManualProfile,
 	saveConfig,
 } from "./config.ts";
+import { sendText, type TurnContext } from "./contracts/messaging.ts";
 import { log } from "./logger.ts";
 import {
 	addMessageToSensory,
@@ -16,10 +16,10 @@ import {
 } from "./memory/index.ts";
 import { drainPromotionSpool } from "./memory/promotion.ts";
 import { buildMessages } from "./prompt/history.ts";
-import { withMarkdownFallback } from "./telegram-delivery.ts";
+
 import type { ConversationMessage } from "./types.ts";
 
-const SETUP_SYSTEM_PROMPT_ES = `Eres un asistente de configuración inicial para un nuevo bot de Telegram.
+const SETUP_SYSTEM_PROMPT_ES = `Eres un asistente de configuración inicial para un nuevo bot.
 Tu objetivo es recopilar 4 datos fundamentales del dueño del bot para generar la personalidad del bot:
 1. Nombre del bot
 2. Año de nacimiento del bot (ej. 1995). La edad se calculará automáticamente, así el personaje crece con el tiempo.
@@ -43,7 +43,7 @@ Instrucciones:
 - IMPORTANTE: Solo genera el JSON cuando ya tengas los 4 datos. Mientras tanto, conversa normalmente para obtenerlos.
 - IMPORTANTE: El campo "gender" en el JSON SOLO puede ser "hombre" o "mujer". Ningún otro valor es válido.`;
 
-const SETUP_SYSTEM_PROMPT_EN = `You are an initial setup assistant for a new Telegram bot.
+const SETUP_SYSTEM_PROMPT_EN = `You are an initial setup assistant for a new bot.
 Your goal is to collect 4 key pieces of information from the bot owner to generate the bot's personality:
 1. Bot name
 2. Bot's birth year (e.g. 1995). The age will be calculated automatically, so the character ages over time.
@@ -77,14 +77,17 @@ const VALID_GENDERS: Record<BotLanguage, string[]> = {
 };
 
 export async function processSetupConversation(
-	ctx: Context,
-	userContent: string,
-	userName: string,
+	ctx: TurnContext,
 ): Promise<void> {
-	const chatId = ctx.chat?.id;
+	const {
+		chatId,
+		turn: { name: userName, userId, storedUserContent: userContent },
+		delivery,
+	} = ctx;
 	if (!chatId) return;
 
-	const userId = ctx.from?.id;
+	const reply = (text: string, formatted = false) =>
+		sendText(delivery, chatId, text, "reply", { formatted });
 	const currentConfig = loadConfig();
 	const lang: BotLanguage = currentConfig.language ?? "es";
 
@@ -104,7 +107,8 @@ export async function processSetupConversation(
 
 	const messages = buildMessages(buffer);
 
-	await ctx.replyWithChatAction("typing");
+	if (delivery.capabilities.typingIndicator)
+		await delivery.activity?.(chatId, "typing");
 
 	const responseText = await generateResponse(getSetupPrompt(lang), messages);
 
@@ -155,9 +159,7 @@ export async function processSetupConversation(
 					lang === "en"
 						? `⚠️ The bot's gender can only be ${genderOptions}. Please choose one of those two options.`
 						: `⚠️ El sexo del bot solo puede ser ${genderOptions}. Por favor, elige una de esas dos opciones.`;
-				await withMarkdownFallback((parse_mode) =>
-					ctx.reply(msg, { parse_mode }),
-				);
+				await reply(msg, true);
 				return;
 			}
 
@@ -173,7 +175,7 @@ export async function processSetupConversation(
 					saveConfig(profile);
 				} catch (error) {
 					log.error("[setup] Could not save configuration", error);
-					await ctx.reply(
+					await reply(
 						lang === "en"
 							? "I could not save the configuration. Your setup conversation is still here."
 							: "No pude guardar la configuración. La conversación de configuración sigue disponible.",
@@ -195,22 +197,18 @@ export async function processSetupConversation(
 					.replace(/```/g, "")
 					.trim();
 				if (cleanText) {
-					await withMarkdownFallback((parse_mode) =>
-						ctx.reply(cleanText, { parse_mode }),
-					);
+					await reply(cleanText, true);
 				}
 				const confirmMsg =
 					lang === "en"
 						? `✅ Setup complete! I am now ${profile.botName}.`
 						: `✅ ¡Configuración completada! Ahora soy ${profile.botName}.`;
-				await ctx.reply(confirmMsg);
+				await reply(confirmMsg);
 
 				return;
 			}
 		}
 	}
 
-	await withMarkdownFallback((parse_mode) =>
-		ctx.reply(responseText, { parse_mode }),
-	);
+	await reply(responseText, true);
 }

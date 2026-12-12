@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isGroupId } from "../core/access.ts";
 import { capabilities } from "../prompt/modes.ts";
 import { memoryPath } from "../runtime-paths.ts";
 import type { ConversationMessage, SensoryBuffer } from "../types.ts";
@@ -174,7 +175,7 @@ export async function addMessageToSensory(
 		const lastTail = buffer.lastPromotedTail?.at(-1);
 		const firstOverflow = overflow[0];
 		const contextMessages =
-			buffer.chatId < 0 &&
+			isGroupId(buffer.chatId) &&
 			buffer.lastPromotedTail?.length &&
 			lastTail &&
 			firstOverflow &&
@@ -191,10 +192,9 @@ export async function addMessageToSensory(
 			source: options.source ?? "active",
 		});
 		buffer.messages = buffer.messages.slice(splitCount);
-		buffer.lastPromotedTail =
-			buffer.chatId < 0
-				? overflow.slice(-OVERFLOW_CONTEXT_TAIL_COUNT)
-				: undefined;
+		buffer.lastPromotedTail = isGroupId(buffer.chatId)
+			? overflow.slice(-OVERFLOW_CONTEXT_TAIL_COUNT)
+			: undefined;
 	}
 
 	await saveSensory(buffer);

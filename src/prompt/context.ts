@@ -1,10 +1,10 @@
 import { type BotRules, loadBotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
-import type { MentionType } from "../handlers.ts";
 import type { IdentityStore } from "../identities.ts";
 import type {
 	Episode,
 	MemoryChapter,
+	MentionType,
 	RelationshipMemory,
 	SemanticFact,
 } from "../types.ts";
@@ -26,6 +26,7 @@ export interface PromptContextInput {
 	identities?: IdentityStore;
 	currentSpeaker?: PromptSpeaker;
 	groupParticipants?: PromptSpeaker[];
+	channel?: import("../contracts/messaging.ts").ChannelCapabilities;
 	mentionType?: MentionType;
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
@@ -53,6 +54,7 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		identities: input.identities,
 		currentSpeaker: input.currentSpeaker,
 		groupParticipants: input.groupParticipants,
+		channel: input.channel,
 		mentionType: input.mentionType,
 		groupAutoReply: input.groupAutoReply === true,
 		groupContinuation: input.groupContinuation === true,

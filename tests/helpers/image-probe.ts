@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { backgroundTasks } from "../../src/background-tasks.ts";
 import {
 	processConversation,
 	defaultConversationDependencies as services,
-} from "../../src/conversation.ts";
-import { handleDocument } from "../../src/handlers/document.ts";
-import { handlePhoto } from "../../src/handlers/photo.ts";
+} from "../../src/adapters/telegram/conversation.ts";
+import { handleDocument } from "../../src/adapters/telegram/document.ts";
+import { handlePhoto } from "../../src/adapters/telegram/photo.ts";
+import { backgroundTasks } from "../../src/background-tasks.ts";
 import { loadSensory } from "../../src/memory/sensory.ts";
 import type { ChatMessage } from "../../src/providers/types.ts";
 import { type MockContextOptions, makeMockContext } from "./telegram-mock.ts";

@@ -1,21 +1,20 @@
 // Voice and audio message handlers, including the group router for
 // transcribed voice notes.
 import type { Bot, Context } from "grammy";
-import { isBotOff, isSleepingHour } from "../bot-state.ts";
-import { withChatAction } from "../chat-actions.ts";
-import { loadConfig } from "../config.ts";
+import { isBotOff, isSleepingHour } from "../../bot-state.ts";
+import { withChatAction } from "../../chat-actions.ts";
+import { loadConfig } from "../../config.ts";
+import { log } from "../../logger.ts";
+import { isTimeoutError } from "../../operation-deadline.ts";
+import { capabilities } from "../../prompt/modes.ts";
+import { safeMediaExtension } from "../../utils.ts";
 import {
 	getUserDisplayName,
 	isGroupChat,
 	observeConversationTurn,
 	processConversation,
-} from "../conversation.ts";
-import { log } from "../logger.ts";
-import { downloadAndTranscribe } from "../media-handlers.ts";
-import { isTimeoutError } from "../operation-deadline.ts";
-import { capabilities } from "../prompt/modes.ts";
-import { audioFailureReply } from "../telegram-delivery.ts";
-import { safeMediaExtension } from "../utils.ts";
+} from "./conversation.ts";
+import { downloadAndTranscribe } from "./media-handlers.ts";
 import {
 	buildPassiveVoiceContent,
 	buildReplyAwareTextContent,
@@ -29,6 +28,7 @@ import {
 	shouldTranscribePassiveGroupVoice,
 	truncatePassiveVoiceTranscript,
 } from "./routing.ts";
+import { audioFailureReply } from "./telegram-delivery.ts";
 
 const showTranscription = process.env.SHOW_TRANSCRIPTION === "true";
 

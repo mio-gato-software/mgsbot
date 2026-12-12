@@ -1,30 +1,30 @@
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
+
 import { type Context, GrammyError, HttpError } from "grammy";
-import { alertOwner } from "./alerts.ts";
-import { DownloadSizeError, readBoundedDownload } from "./bounded-download.ts";
-import { log } from "./logger.ts";
+import { alertOwner } from "../../alerts.ts";
+import {
+	DownloadSizeError,
+	readBoundedDownload,
+} from "../../bounded-download.ts";
+import {
+	cleanupFile,
+	MAX_TEXT_ATTACHMENT_BYTES,
+	readTextAttachmentBytes,
+} from "../../core/media.ts";
+import { log } from "../../logger.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
 	requestSignal,
 	throwIfOperationCancelled,
 	withDeadline,
-} from "./operation-deadline.ts";
-import { transcribeAudio } from "./stt/index.ts";
-import { safeMediaExtension, withRetry } from "./utils.ts";
+} from "../../operation-deadline.ts";
+import { transcribeAudio } from "../../stt/index.ts";
+import { safeMediaExtension, withRetry } from "../../utils.ts";
 
-export const MAX_TEXT_ATTACHMENT_BYTES = 1_000_000;
+export { MAX_TEXT_ATTACHMENT_BYTES, readTextAttachmentBytes };
+
 const MAX_TELEGRAM_MEDIA_BYTES = 20 * 1024 * 1024;
-
-async function cleanupFile(filePath: string): Promise<void> {
-	try {
-		await unlink(filePath);
-		log.debug("[cleanup] Deleted:", filePath);
-	} catch {
-		// File may already be cleaned up
-	}
-}
 
 export async function downloadAndTranscribe(
 	ctx: Context,
@@ -257,55 +257,6 @@ export async function downloadPdfByFileId(
 	return filePath;
 }
 
-function decodeTextBytes(buffer: Uint8Array): string {
-	let encoding: "utf-8" | "utf-16" = "utf-8";
-	let offset = 0;
-	let bytes = buffer;
-	if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-		offset = 3;
-	} else if (buffer[0] === 0xff && buffer[1] === 0xfe) {
-		encoding = "utf-16";
-		offset = 2;
-	} else if (buffer[0] === 0xfe && buffer[1] === 0xff) {
-		encoding = "utf-16";
-		const bigEndianBytes = buffer.subarray(2);
-		if (bigEndianBytes.byteLength % 2 !== 0) {
-			throw new Error(
-				"Text attachment is not valid UTF-8 or BOM-marked UTF-16",
-			);
-		}
-		bytes = new Uint8Array(bigEndianBytes.byteLength);
-		for (let index = 0; index < bigEndianBytes.byteLength; index += 2) {
-			bytes[index] = bigEndianBytes[index + 1] ?? 0;
-			bytes[index + 1] = bigEndianBytes[index] ?? 0;
-		}
-	}
-
-	let text: string;
-	try {
-		text = new TextDecoder(encoding, { fatal: true }).decode(
-			bytes.subarray(offset),
-		);
-	} catch {
-		throw new Error("Text attachment is not valid UTF-8 or BOM-marked UTF-16");
-	}
-
-	if (text.includes("\0")) {
-		throw new Error("Text attachment contains binary data");
-	}
-
-	const normalized = text.replace(/^\uFEFF/u, "");
-	if (!normalized.trim()) throw new Error("Text attachment is empty");
-	return normalized;
-}
-
-export function readTextAttachmentBytes(buffer: Uint8Array): string {
-	if (buffer.byteLength > MAX_TEXT_ATTACHMENT_BYTES) {
-		throw new Error("Text attachment is too large");
-	}
-	return decodeTextBytes(buffer);
-}
-
 export async function downloadTextByFileId(
 	api: Context["api"],
 	botToken: string,
@@ -324,40 +275,5 @@ export async function downloadTextByFileId(
 	return readTextAttachmentBytes(buffer);
 }
 
+export { extractYouTubeUrl, YOUTUBE_REGEX } from "../../web-content.ts";
 export { cleanupFile };
-
-export const YOUTUBE_REGEX =
-	/(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]+)/;
-
-export function extractYouTubeUrl(
-	ctx: Context,
-): { url: string; remainingText: string } | null {
-	const text = ctx.message?.text ?? "";
-	const entities = ctx.message?.entities ?? [];
-
-	// Check URL entities first
-	for (const entity of entities) {
-		if (entity.type === "url" || entity.type === "text_link") {
-			const entityUrl =
-				entity.type === "text_link"
-					? (entity.url ?? "")
-					: text.slice(entity.offset, entity.offset + entity.length);
-			if (YOUTUBE_REGEX.test(entityUrl)) {
-				const remaining = (
-					text.slice(0, entity.offset) +
-					text.slice(entity.offset + entity.length)
-				).trim();
-				return { url: entityUrl, remainingText: remaining };
-			}
-		}
-	}
-
-	// Regex fallback
-	const match = text.match(YOUTUBE_REGEX);
-	if (match) {
-		const remaining = text.replace(match[0], "").trim();
-		return { url: match[0], remainingText: remaining };
-	}
-
-	return null;
-}

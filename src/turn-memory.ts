@@ -43,6 +43,7 @@ export async function prepareTurn(
 			const buf = await loadSensory(chatId);
 			const allowPhotoRequest =
 				route.kind === "respond" &&
+				route.images !== false &&
 				!route.groupQuestion &&
 				capabilities.media &&
 				buf.allowPhotoRequest === true;
@@ -50,6 +51,7 @@ export async function prepareTurn(
 			const previousWeek = buf.imageTargetDate;
 			const shouldGenImage =
 				route.kind === "respond" &&
+				route.images !== false &&
 				!route.groupQuestion &&
 				capabilities.media &&
 				(isFullAccessActive() || shouldGenerateImageNow(buf));
@@ -102,6 +104,7 @@ export async function prepareTurn(
 	if (
 		capabilities.proactive &&
 		route.kind === "respond" &&
+		route.proactive !== false &&
 		!route.group &&
 		directUserText?.trim()
 	) {

@@ -339,6 +339,14 @@ const ProviderEnvSchema = z.object({
 // the provider schema) — included so case typos on them get flagged too.
 const CORE_ENV_VARS = [
 	"MEMORY_DIR",
+	"MESSAGING_CHANNEL",
+	"CONSOLE_USER_NAME",
+	"WHATSAPP_PHONE_NUMBER_ID",
+	"WHATSAPP_OWNER_USER_ID",
+	"WHATSAPP_ACCESS_TOKEN",
+	"WHATSAPP_VERIFY_TOKEN",
+	"WHATSAPP_APP_SECRET",
+	"WHATSAPP_PORT",
 	"BOT_TOKEN",
 	"OWNER_USER_ID",
 	"ALLOWED_GROUP_ID",

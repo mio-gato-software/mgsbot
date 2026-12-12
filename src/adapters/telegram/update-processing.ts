@@ -1,20 +1,23 @@
 import { run, sequentialize } from "@grammyjs/runner";
 import { type Bot, Context } from "grammy";
 import type { Update } from "grammy/types";
-import { isBotOff, isSleepingHour } from "./bot-state.ts";
-import { ChatUpdateQueue } from "./chat-update-queue.ts";
-import { loadConfig } from "./config.ts";
-import { detectMentionType } from "./handlers/routing.ts";
-import { log } from "./logger.ts";
+import { isBotOff, isSleepingHour } from "../../bot-state.ts";
+import { ChatUpdateQueue } from "../../chat-update-queue.ts";
+import { loadConfig } from "../../config.ts";
+import { log } from "../../logger.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
 	UPDATE_TIMEOUT_MS,
 	withDeadline,
-} from "./operation-deadline.ts";
-import { type RuntimeHealth, UPDATE_CONCURRENCY } from "./runtime-health.ts";
+} from "../../operation-deadline.ts";
+import {
+	type RuntimeHealth,
+	UPDATE_CONCURRENCY,
+} from "../../runtime-health.ts";
+import { UpdateInbox } from "./inbox.ts";
+import { detectMentionType } from "./routing.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
-import { UpdateInbox } from "./update-inbox.ts";
 
 function canSendTimeoutNotice(ctx: Context): boolean {
 	if (!ctx.message || isBotOff()) return false;

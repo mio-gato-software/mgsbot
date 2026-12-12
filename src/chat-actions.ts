@@ -1,17 +1,10 @@
-// Sustained Telegram chat-action indicators ("typing…", "recording voice…").
-// Telegram expires a chat action after ~5 seconds, so a single send only
-// covers fast replies — long operations (LLM generation, transcription,
-// image/TTS synthesis) need a refresh loop to keep the indicator visible.
-import type { Api, Context } from "grammy";
+import type { Activity, MessagingPort } from "./contracts/messaging.ts";
 import { log } from "./logger.ts";
 
-export type ChatAction =
-	| "typing"
-	| "upload_photo"
-	| "record_voice"
-	| "upload_voice"
-	| "upload_document";
-
+export type ChatAction = Activity;
+interface Indicator {
+	replyWithChatAction(action: Activity): Promise<unknown>;
+}
 const REFRESH_MS = 4_000;
 
 export interface ChatActionHandle {
@@ -26,7 +19,7 @@ export interface ChatActionHandle {
  * Send failures are swallowed — an indicator must never break the reply flow.
  */
 export function startChatAction(
-	ctx: Context,
+	ctx: Indicator,
 	action: ChatAction,
 	refreshMs = REFRESH_MS,
 ): ChatActionHandle {
@@ -59,7 +52,7 @@ export function startChatAction(
 
 /** Run fn while keeping the given chat action alive; always stops after. */
 export async function withChatAction<T>(
-	ctx: Context,
+	ctx: Indicator,
 	action: ChatAction,
 	fn: () => Promise<T>,
 	refreshMs = REFRESH_MS,
@@ -77,12 +70,13 @@ export async function withChatAction<T>(
  * (check-ins, follow-ups) — a person types for a moment before hitting send.
  */
 export async function pulseTypingBeforeSend(
-	api: Api,
+	api: MessagingPort,
 	chatId: number,
 	durationMs = 1_500 + Math.floor(Math.random() * 1_000),
 ): Promise<void> {
 	try {
-		await api.sendChatAction(chatId, "typing");
+		if (!api.activity || !api.capabilities.typingIndicator) return;
+		await api.activity(chatId, "typing");
 		await new Promise((resolve) => setTimeout(resolve, durationMs));
 	} catch (err) {
 		log.debug("[chat-action] Failed to pulse typing:", err);

@@ -1,5 +1,9 @@
-import { type Api, InputFile } from "grammy";
-import { withMarkdownFallback } from "../telegram-delivery.ts";
+import {
+	deliver,
+	type MessageId,
+	type MessagingPort,
+	sendText,
+} from "../contracts/messaging.ts";
 import type { BehaviorObservation } from "./behavior-runner.ts";
 
 export interface ScheduledMessage {
@@ -10,46 +14,34 @@ export interface ScheduledMessage {
 }
 
 export async function deliverScheduledMessage(
-	api: Pick<Api, "sendMessage" | "sendPhoto">,
+	port: MessagingPort,
 	chatId: number,
 	message: ScheduledMessage,
-): Promise<number | undefined> {
-	const image = message.image;
-	let photoId: number | undefined;
-	if (message.delivery === "image_only" && !image)
-		throw new Error("Image-only report has no image");
+): Promise<MessageId | undefined> {
+	const imageOnly = message.delivery === "image_only";
+	const image = port.capabilities.images ? message.image : undefined;
+	if (imageOnly && !image) throw new Error("Image-only report has no image");
+	let photoId: MessageId | undefined;
 	if (image) {
-		const photo = await withMarkdownFallback((parseMode) =>
-			api.sendPhoto(chatId, new InputFile(image, "report.png"), {
-				caption:
-					message.delivery !== "image_only" && message.text.length <= 1000
-						? message.text
-						: undefined,
-				...(parseMode &&
-				message.delivery !== "image_only" &&
-				message.text.length <= 1000
-					? { parse_mode: parseMode }
-					: {}),
-			}),
+		const caption =
+			!imageOnly && message.text.length <= port.capabilities.maxCaptionLength
+				? message.text
+				: undefined;
+		const receipt = await deliver(
+			port,
+			chatId,
+			{
+				kind: "image",
+				image,
+				filename: "report.png",
+				caption,
+				formatted: !!caption && port.capabilities.markdown,
+			},
+			"scheduled",
 		);
-		photoId = photo.message_id;
-		if (message.delivery === "image_only" || message.text.length <= 1000)
-			return photoId;
+		photoId = receipt.messageId;
+		if (imageOnly || caption !== undefined) return photoId;
 	}
-	for (let offset = 0; offset < message.text.length; ) {
-		let end = Math.min(offset + 4000, message.text.length);
-		// Keep each chunk bounded without separating an emoji's surrogate pair.
-		const last = message.text.charCodeAt(end - 1);
-		if (end < message.text.length && last >= 0xd800 && last <= 0xdbff) end--;
-		const chunk = message.text.slice(offset, end);
-		await withMarkdownFallback((parseMode) =>
-			api.sendMessage(
-				chatId,
-				chunk,
-				parseMode ? { parse_mode: parseMode } : undefined,
-			),
-		);
-		offset = end;
-	}
+	await sendText(port, chatId, message.text, "scheduled", { formatted: true });
 	return photoId;
 }

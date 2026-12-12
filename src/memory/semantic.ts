@@ -1,4 +1,5 @@
 import { getDateString } from "../bot-time.ts";
+import { isGroupId } from "../core/access.ts";
 import { cosineSimilarity, getEmbeddingModel } from "../embeddings.ts";
 import {
 	type IdentityStore,
@@ -52,7 +53,8 @@ function canCompareEmbedding(
 }
 
 function inferDefaultScope(fact: SemanticFact): SemanticFact["scope"] {
-	if ((fact.sourceChatId ?? 0) > 0) return "chat";
+	if (fact.sourceChatId !== undefined && !isGroupId(fact.sourceChatId))
+		return "chat";
 	if (fact.scope) return fact.scope;
 	if (fact.category === "person") return "person";
 	if (fact.sourceChatId !== undefined) return "chat";
@@ -68,7 +70,11 @@ export function semanticFactPartition(fact: SemanticFact): string {
 function factVisibleToChat(fact: SemanticFact, chatId?: number): boolean {
 	if (inferDefaultScope(fact) === "chat")
 		return chatId !== undefined && fact.sourceChatId === chatId;
-	return fact.sourceChatId !== undefined || (chatId ?? 0) >= 0;
+	return (
+		fact.sourceChatId !== undefined ||
+		chatId === undefined ||
+		!isGroupId(chatId)
+	);
 }
 
 function normalizeFactShape(fact: SemanticFact): SemanticFact {
@@ -82,7 +88,7 @@ export function isFactActive(fact: SemanticFact, now = Date.now()): boolean {
 }
 
 /**
- * Stable identity key for a fact's subject. Uses Telegram userId when present
+ * Stable identity key for a fact's subject. Uses userId when present
  * (or uniquely resolvable from identities.json), falling back to normalized
  * name so two users with the same display name never collide.
  */
@@ -318,7 +324,7 @@ export async function addSemanticFacts(
 						...(existing.appliedFactIds ?? []),
 						newFact.id,
 					];
-					// Backfill Telegram userId and canonical subject when merging onto a legacy fact
+					// Backfill userId and canonical subject when merging onto a legacy fact
 					if (
 						existing.subjectUserId === undefined &&
 						newFact.subjectUserId !== undefined
@@ -520,7 +526,7 @@ export async function getRelevantFacts(
 
 /**
  * Get all facts for specific subjects (for prompt building).
- * Matches by Telegram subjectUserId first, then unique resolved aliases from
+ * Matches by subjectUserId first, then unique resolved aliases from
  * identities.json, so name changes unify and shared display names stay separate.
  */
 export async function getFactsForSubjects(

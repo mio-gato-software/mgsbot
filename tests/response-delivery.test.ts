@@ -7,7 +7,7 @@ import {
 	defaultResponseDependencies,
 	type SendResponseOptions,
 	sendResponse,
-} from "../src/response-processor.ts";
+} from "./helpers/telegram-delivery.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
 function options(text: string): SendResponseOptions {
@@ -308,8 +308,7 @@ test("a confirmed captioned selfie survives a later text failure and is the visu
 				throw Error("Unexpected fresh image");
 			},
 			downloadImage: async (
-				_api: typeof input.ctx.api,
-				_token: string,
+				_port: import("../src/contracts/messaging.ts").MessagingPort,
 				fileId: string,
 			) => {
 				calls.push(fileId);

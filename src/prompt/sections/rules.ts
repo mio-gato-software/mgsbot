@@ -3,27 +3,43 @@ import { loadConfig } from "../../config.ts";
 import { normalizeName } from "../../memory/queries.ts";
 import type { PromptContext, PromptSection, PromptSpeaker } from "../types.ts";
 
-const BEHAVIOR_BULLETS = [
-	"Always respond in the language you are spoken to in.",
-	"Read the room. Adapt your tone to the conversation.",
-	"Be concise: short, direct responses, like in a real chat.",
-	"Telegram format: *bold* (single asterisk), _italic_ (underscore). NEVER use double asterisks. Don't use headings, bullet points, or code blocks.",
-	"NEVER include the person's name in the message unless needed to disambiguate.",
-	"Use emojis sparingly.",
-	"Remember information shared by users naturally.",
-];
+function behaviorBullets(ctx: PromptContext) {
+	return [
+		"Always respond in the language you are spoken to in.",
+		"Read the room. Adapt your tone to the conversation.",
+		"Be concise: short, direct responses, like in a real chat.",
+		ctx.channel?.markdown === false
+			? "Use plain text without markup."
+			: "Message format: *bold* (single asterisk), _italic_ (underscore). NEVER use double asterisks. Don't use headings, bullet points, or code blocks.",
+		"NEVER include the person's name in the message unless needed to disambiguate.",
+		"Use emojis sparingly.",
+		"Remember information shared by users naturally.",
+	];
+}
 
 const PHOTO_BULLET =
 	"If asked for a photo, dodge it gracefully, unless the system requests it (weekly image or explicit allowed request).";
 
-const GROUP_BULLETS = [
-	"In group chats, behave like a regular member of the group, not like a customer-support bot.",
-	"You may join naturally when you have something useful, funny, warm, clarifying, or timely to add.",
-	"Don't monopolize the conversation. If your reply would be low-value, repetitive, or too eager, respond exactly `[SILENCE]`.",
-	"If tagged or replied to directly: respond unless the best response is a simple reaction.",
-	"Telegram quote control: default to a normal message. Prefix `[QUOTE_REPLY]` only when your answer must be visually attached to the latest message because it responds to a specific quoted, older, or media message and would be ambiguous without the quote.",
-	"For simple acknowledgment use `[REACT:emoji]`. Emojis: 👍 👎 ❤ 🔥 😁 🤔 😢 🎉 👏 🙏",
-];
+function groupBullets(ctx: PromptContext) {
+	return [
+		"In group chats, behave like a regular member of the group, not like a customer-support bot.",
+		"You may join naturally when you have something useful, funny, warm, clarifying, or timely to add.",
+		"Don't monopolize the conversation. If your reply would be low-value, repetitive, or too eager, respond exactly `[SILENCE]`.",
+		ctx.channel?.reactions === false
+			? "Respond when tagged or replied to directly."
+			: "If tagged or replied to directly: respond unless the best response is a simple reaction.",
+		...(ctx.channel?.quotedReplies === false
+			? []
+			: [
+					"Quote control: default to a normal message. Prefix `[QUOTE_REPLY]` only when your answer must be visually attached to the latest message because it responds to a specific quoted, older, or media message and would be ambiguous without the quote.",
+				]),
+		...(ctx.channel?.reactions === false
+			? []
+			: [
+					"For simple acknowledgment use `[REACT:emoji]`. Emojis: 👍 👎 ❤ 🔥 😁 🤔 😢 🎉 👏 🙏",
+				]),
+	];
+}
 
 function bulletList(heading: string, bullets: string[]): string {
 	return `## ${heading}\n\n${bullets.map((b) => `- ${b}`).join("\n")}`;
@@ -33,8 +49,14 @@ export const rulesBehavior: PromptSection = {
 	id: "rules.behavior",
 	render(ctx: PromptContext) {
 		const customRules = ctx.botRules ?? {};
-		const bullets = [CHARACTER_COHERENCE, ...BEHAVIOR_BULLETS];
-		if (!ctx.mode.fullAccess) {
+		const bullets = [CHARACTER_COHERENCE, ...behaviorBullets(ctx)];
+		if (ctx.channel?.scheduled === false)
+			bullets.push(
+				"Scheduling and standing preferences are unavailable here. Never promise a future message or claim a task or preference was saved.",
+			);
+		if (ctx.channel?.images === false)
+			bullets.push("Images are unavailable here. Answer in text.");
+		else if (!ctx.mode.fullAccess) {
 			bullets.push(PHOTO_BULLET);
 		}
 		bullets.push(...(customRules.customInstructions ?? []));
@@ -116,9 +138,16 @@ export const rulesGroup: PromptSection = {
 		if (ctx.groupContinuation) {
 			return bulletList("Group Behavior", [
 				"The latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages.",
-				"Answer the substance or play along briefly with a challenge, joke or disagreement. A reaction is enough for a simple acknowledgment.",
+				"Answer the substance or play along briefly with a challenge, joke or disagreement." +
+					(ctx.channel?.reactions === false
+						? ""
+						: " A reaction is enough for a simple acknowledgment."),
 				"Keep it brief and conversational.",
-				"Do not use `[QUOTE_REPLY]` for casual continuation unless the latest message would be unclear without a Telegram quote.",
+				...(ctx.channel?.quotedReplies === false
+					? []
+					: [
+							"Do not use `[QUOTE_REPLY]` for casual continuation unless the latest message would be unclear without a quote.",
+						]),
 				...speakerBullets,
 				...(customRules.groupRules ?? []),
 			]);
@@ -129,13 +158,17 @@ export const rulesGroup: PromptSection = {
 				"Respond only if you can add something useful, funny, warm, clarifying, or timely to the latest exchange.",
 				"If answering would feel like interrupting, seeking attention, or adding noise, respond exactly `[SILENCE]`.",
 				"Keep it brief and don't reference private memories or long-term history.",
-				"Do not use `[QUOTE_REPLY]` for spontaneous participation unless the latest message would be unclear without a Telegram quote.",
+				...(ctx.channel?.quotedReplies === false
+					? []
+					: [
+							"Do not use `[QUOTE_REPLY]` for spontaneous participation unless the latest message would be unclear without a quote.",
+						]),
 				...speakerBullets,
 				...(customRules.groupRules ?? []),
 			]);
 		}
 		return bulletList("Group Behavior", [
-			...GROUP_BULLETS,
+			...groupBullets(ctx),
 			...speakerBullets,
 			...(customRules.groupRules ?? []),
 		]);

@@ -4,12 +4,12 @@ import {
 	planScheduledImage,
 } from "../src/commitments/image.ts";
 import {
-	deliverScheduledMessage,
 	generateScheduledDelivery,
 	repairScheduledReport,
 	scheduledGenerationServices,
 } from "../src/commitments/runner.ts";
 import { taskSchema } from "../src/commitments/schema.ts";
+import { deliverScheduledMessage } from "./helpers/telegram-delivery.ts";
 
 const task = taskSchema.parse({
 	id: "report-example",

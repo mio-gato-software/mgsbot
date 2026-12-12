@@ -18,27 +18,6 @@ export function extractQuoteReplyMarker(responseText: string): {
 	};
 }
 
-export function buildReplyOptions(input: {
-	isGroup: boolean;
-	messageId?: number;
-	quoteReplyRequested: boolean;
-}): {
-	reply_parameters?: {
-		message_id: number;
-		allow_sending_without_reply: true;
-	};
-} {
-	if (!input.isGroup || !input.quoteReplyRequested || !input.messageId) {
-		return {};
-	}
-	return {
-		reply_parameters: {
-			message_id: input.messageId,
-			allow_sending_without_reply: true,
-		},
-	};
-}
-
 export interface ResponsePlan {
 	text: string;
 	textOutsideSpeech: string;

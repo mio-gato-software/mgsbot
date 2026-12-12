@@ -1,4 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
+import {
+	type ConversationDependencies,
+	defaultConversationDependencies,
+	processConversation,
+} from "../src/adapters/telegram/conversation.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
 import {
 	type CharacterPreferenceTurn,
@@ -6,11 +11,6 @@ import {
 	resolveCharacterPreferenceTurn,
 } from "../src/character-preference-turn.ts";
 import { CharacterPreferenceStore } from "../src/character-preferences.ts";
-import {
-	type ConversationDependencies,
-	defaultConversationDependencies,
-	processConversation,
-} from "../src/conversation.ts";
 import { characterPreferenceInstructions } from "../src/prompt/sections/character-preferences.ts";
 import { memoryPath } from "../src/runtime-paths.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";

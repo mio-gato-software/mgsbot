@@ -1,11 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { type Context, GrammyError, HttpError } from "grammy";
-import * as documents from "../src/ai/documents.ts";
-import { resetAlertState, setAlertSink } from "../src/alerts.ts";
-import { readBoundedDownload } from "../src/bounded-download.ts";
-import * as conversation from "../src/conversation.ts";
-import { handleDocument } from "../src/handlers/document.ts";
+import * as conversation from "../src/adapters/telegram/conversation.ts";
+import { handleDocument } from "../src/adapters/telegram/document.ts";
 import {
 	cleanupFile,
 	downloadAndTranscribe,
@@ -16,7 +13,10 @@ import {
 	downloadTextByFileId,
 	extractYouTubeUrl,
 	MAX_TEXT_ATTACHMENT_BYTES,
-} from "../src/media-handlers.ts";
+} from "../src/adapters/telegram/media-handlers.ts";
+import * as documents from "../src/ai/documents.ts";
+import { resetAlertState, setAlertSink } from "../src/alerts.ts";
+import { readBoundedDownload } from "../src/bounded-download.ts";
 import { withDeadline } from "../src/operation-deadline.ts";
 import * as stt from "../src/stt/index.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";

@@ -14,13 +14,14 @@ When touching an existing heuristic decision path, replace it with model-based i
 
 ## Project Overview
 
-MGS Bot is a conversational Telegram bot built with **grammY** + pluggable chat and support providers, running on **Bun**. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. OpenAI alone (`OPENAI_API_KEY`, default chat model `gpt-6.2-sol`) covers most AI functionality; Gemini remains optional.
+MGS Bot runs a shared conversation engine on **Bun** with pluggable chat and support providers. Telegram (**grammY**) is the default client. See [Messaging clients](docs/messaging.md) for the console and WhatsApp adapters. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. OpenAI alone (`OPENAI_API_KEY`, default chat model `gpt-6.2-sol`) covers most AI functionality; Gemini remains optional.
 
 ## Commands
 
 ```bash
 bun install          # Install dependencies
-bun run start        # Run the bot
+bun run start        # Run the configured client (default Telegram)
+bun run start --channel console  # Run the text client in an isolated store
 bun run dev          # Run the bot in watch mode
 bun test             # Run the test suite (tests/)
 bun run check:architecture # Check runtime imports and Bun pins
@@ -66,14 +67,18 @@ Biome uses its defaults (tabs for indentation, double quotes, recommended lint r
 ## Architecture
 
 ```
-index.ts                     ← Entry point: env loading, CLI flags (--setup, --init-profile, --init-rules, ...),
-                               handler registration, periodic jobs (follow-ups/check-ins), graceful shutdown
+index.ts                     ← Load configuration, handle CLI flags and select the messaging adapter
 src/
+  bootstrap.ts               ← Shared startup, backups, periodic jobs and graceful shutdown
+  contracts/                 ← Incoming messages, capabilities, delivery, receipts and runtime interfaces
+  core/engine.ts             ← Channel admission, per-chat queue, recovery and dispatch
+  core/directory.ts          ← Opaque external IDs mapped to stable local keys
+  core/dispatch.ts           ← Group routing and public link handling
+  core/media.ts              ← Attachment evidence, text decoding and voice helpers
+  adapters/telegram/         ← grammY polling, access middleware, commands, media handlers and delivery
+  adapters/console/          ← Line-oriented text client
+  adapters/whatsapp/         ← Signed Cloud API webhook and private text replies
   types.ts                   ← TypeScript interfaces for all memory/data structures (incl. TRAIT_NAMES)
-  handlers.ts                ← Handler registration, security middleware (ALLOWED_GROUP_ID + OWNER_USER_ID),
-                               text catch-all, YouTube/public-link handling
-  handlers/                  ← voice.ts (voice/audio), photo.ts (images), document.ts (PDF/.txt),
-                               routing.ts (shared group mentions/continuations/reply context)
   group-state.ts             ← In-memory cooldowns for spontaneous group replies
   web-content.ts             ← Public URL reading: optional Browserbase Fetch when BROWSERBASE_API_KEY is set,
                                direct-reader fallback, public-address/redirect validation, bounded extraction
@@ -83,25 +88,21 @@ src/
                                batches per chat turn or twelve for scheduled research, independent of the chat provider
   web-search.ts              ← Bounded Brave search transport and source validation
   world-context.ts           ← Search/page caches, ambient headlines, and persisted daily lookup budgets
-  conversation.ts            ← Main turn pipeline (named options and injectable generation/retrieval/delivery): sensory append, memory retrieval, prompt assembly,
+  core/conversation.ts       ← Main turn pipeline (named options and injectable generation/retrieval/delivery): sensory append, memory retrieval, prompt assembly,
                                provider call, response send, episode promotion, background evaluation
   response-plan.ts           ← Pure marker parsing into a structured delivery plan
   background-tasks.ts        ← Recurring jobs, overlap protection, and shutdown draining
   turn-stages.ts             ← Authorship-aware agenda routing and confirmed reply recording
   turn-memory.ts             ← Shared observed and addressed turn preparation and memory effects
-  update-inbox.ts            ← SQLite admission journal for authorized Telegram updates
+  update-inbox.ts            ← SQLite admission journal for authorized inbound events
   proactive-delivery.ts      ← Per-chat reservation shared by follow-ups and check-ins
   chat-update-queue.ts        ← Bounded per-chat FIFO queues with concurrent execution across chats
-  update-processing.ts       ← Polling runner, deadlines, cancellation, and timeout replies
   operation-deadline.ts       ← Shared operation signals and retry-budget ownership
   runtime-health.ts          ← Polling/turn progress in the JSON heartbeat and Docker health check
   pinned-web-request.ts       ← Direct HTTP transport pinned to validated public IPs
-  telegram-delivery.ts       ← Shared formatting-only plain-text fallback
   runtime-paths.ts           ← MEMORY_DIR resolution; tests override it with a disposable root
   response-processor.ts      ← Validated response delivery and marker handling ([SILENCE], [REACT], [IMAGE], [TTS], [QUOTE_REPLY]),
                                image/TTS sending, Markdown fallback
-  media-handlers.ts          ← Telegram media download and preprocessing (voice, audio, photo, PDF, `.txt`)
-  commands.ts                ← Telegram commands: /provider, /allowphotorequest, /help, /on, /off, /optimize
   provider-options.ts        ← Provider metadata, env validation, /provider runtime status formatting
   embeddings.ts              ← Embedding generation (Gemini or OpenAI) with disk-persisted LRU cache
   personality.ts             ← Emergent personality: 8 fixed traits with momentum, growth events, prompt tiers
@@ -123,7 +124,7 @@ src/
   weather.ts                 ← Provider-independent current/hourly Open-Meteo queries, geocoding, reference-country preference and bounded caches
   chat-logger.ts             ← Daily conversation log to text files (logs/ folder), toggled via ENABLE_CHAT_LOG
   bot-time.ts                ← Centralized timezone utilities via dayjs (BOT_TIMEZONE env var, default: America/Santo_Domingo)
-  chat-actions.ts            ← Sustained Telegram chat-action indicators: refresh loop (actions expire ~5s),
+  chat-actions.ts            ← Sustained chat-action indicators: refresh loop (actions expire ~5s),
                                per-modality switching (typing/upload_photo/record_voice), proactive typing pulse
   utils.ts                   ← atomicWriteFile(), withRetry(), env file parsing, misc helpers
   ai/
@@ -209,6 +210,8 @@ audios/                      ← Downloaded audio files and generated TTS
 logs/
   <YYYY-MM-DD>.txt           ← Daily conversation logs (gitignored)
 ```
+
+The application runs one channel account per process. Keep transport SDKs inside the corresponding adapter. The default Telegram client preserves the original memory paths. Other clients use separate channel roots. `bun run check:architecture` checks transitive imports, including type-only dependencies. `src/conversation.ts` is a compatibility entry point for existing Telegram callers.
 
 ### Chat Provider System
 

@@ -1,3 +1,4 @@
+import type { MessageId } from "./contracts/messaging.ts";
 /**
  * Type of mention detected in a group message.
  * - "none": Bot not mentioned at all
@@ -8,6 +9,8 @@
 export type MentionType = "none" | "reply" | "tag" | "name";
 
 export interface ConversationMessage {
+	messageId?: MessageId;
+	/** Legacy receipt, retained when loading old histories. */
 	telegramMessageId?: number;
 	/** Saved task that produced this delivered bot message, when known. */
 	reportTaskId?: string;
@@ -24,10 +27,10 @@ export interface ConversationMessage {
 	image?: ImageReference;
 }
 
-/** Telegram reference only: never persist image bytes or token-bearing URLs. */
+/** Transport reference only: never persist image bytes or token-bearing URLs. */
 export interface ImageReference {
 	fileId: string;
-	messageId: number;
+	messageId: MessageId;
 	mimeType?: string;
 	dimensions?: { width: number; height: number };
 }
@@ -36,8 +39,8 @@ export interface ImageReference {
 
 export interface DeliveredSelfie {
 	fileId: string;
-	messageId: number;
-	requestMessageId: number;
+	messageId: MessageId;
+	requestMessageId: MessageId;
 	requesterId?: number;
 	requestText: string;
 	sentAt: number;
@@ -109,7 +112,7 @@ export interface SemanticFact {
 	content: string; // atomic fact
 	category: "person" | "group" | "rule" | "event";
 	subject?: string; // person name (if category="person")
-	subjectUserId?: number; // Telegram userId when resolved to a known chat participant
+	subjectUserId?: number; // Account userId when resolved to a known chat participant
 	context?: string; // why it matters
 	embedding: number[]; // 768-dim vector
 	embeddingModel?: string;
