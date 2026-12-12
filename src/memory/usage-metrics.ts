@@ -7,6 +7,8 @@ export interface TokenUsage {
 	inputTokens?: number;
 	outputTokens?: number;
 	cachedInputTokens?: number;
+	cacheWriteTokens?: number;
+	reportedCost?: number;
 	reasoningTokens?: number;
 }
 export interface MemoryUsageRecord extends TokenUsage {
@@ -20,6 +22,7 @@ export interface MemoryUsageRecord extends TokenUsage {
 	outputChars?: number;
 	memoryChars?: number;
 	cacheHit?: boolean;
+	coalesced?: boolean;
 	durationMs?: number;
 }
 const directory = memoryPath("metrics");
@@ -94,14 +97,26 @@ export function summarizeMemoryUsage(records: MemoryUsageRecord[]) {
 			retries: number;
 			fallbacks: number;
 			knownTokenCalls: number;
+			coveredReads: number;
+			knownReasoningCalls: number;
+			knownOutputCalls: number;
 			inputTokens: number;
 			outputTokens: number;
 			cachedInputTokens: number;
+			cacheWriteTokens: number;
+			knownReadCalls: number;
+			knownWriteCalls: number;
+			readCoveredInputTokens: number;
+			knownCostCalls: number;
+			reportedCost: number;
+			durationMs: number;
+			timedCalls: number;
 			reasoningTokens: number;
 		}
 	> = {};
 	for (const record of records.filter(
-		(record) => record.operation !== "prompt" && !record.cacheHit,
+		(record) =>
+			record.operation !== "prompt" && !record.cacheHit && !record.coalesced,
 	)) {
 		const key = `${record.operation} / ${record.model ?? "unknown"}`;
 		groups[key] ??= {
@@ -110,9 +125,20 @@ export function summarizeMemoryUsage(records: MemoryUsageRecord[]) {
 			retries: 0,
 			fallbacks: 0,
 			knownTokenCalls: 0,
+			coveredReads: 0,
+			knownReasoningCalls: 0,
+			knownOutputCalls: 0,
 			inputTokens: 0,
 			outputTokens: 0,
 			cachedInputTokens: 0,
+			cacheWriteTokens: 0,
+			knownReadCalls: 0,
+			knownWriteCalls: 0,
+			readCoveredInputTokens: 0,
+			knownCostCalls: 0,
+			reportedCost: 0,
+			durationMs: 0,
+			timedCalls: 0,
 			reasoningTokens: 0,
 		};
 		const group = groups[key];
@@ -121,9 +147,24 @@ export function summarizeMemoryUsage(records: MemoryUsageRecord[]) {
 		group.retries += Number((record.attempt ?? 1) > 1);
 		group.fallbacks += Number(record.fallback === true);
 		group.knownTokenCalls += Number(record.inputTokens !== undefined);
+		group.knownOutputCalls += Number(record.outputTokens !== undefined);
+		group.knownReasoningCalls += Number(record.reasoningTokens !== undefined);
 		group.inputTokens += record.inputTokens ?? 0;
 		group.outputTokens += record.outputTokens ?? 0;
-		group.cachedInputTokens += record.cachedInputTokens ?? 0;
+		if (record.cachedInputTokens !== undefined) {
+			group.knownReadCalls++;
+			if (record.inputTokens !== undefined) {
+				group.readCoveredInputTokens += record.inputTokens;
+				group.coveredReads += record.cachedInputTokens;
+			}
+			group.cachedInputTokens += record.cachedInputTokens;
+		}
+		group.knownWriteCalls += Number(record.cacheWriteTokens !== undefined);
+		group.cacheWriteTokens += record.cacheWriteTokens ?? 0;
+		group.knownCostCalls += Number(record.reportedCost !== undefined);
+		group.reportedCost += record.reportedCost ?? 0;
+		group.durationMs += record.durationMs ?? 0;
+		group.timedCalls += Number(record.durationMs !== undefined);
 		group.reasoningTokens += record.reasoningTokens ?? 0;
 	}
 	const embeddingLookups = records.filter(
@@ -132,6 +173,7 @@ export function summarizeMemoryUsage(records: MemoryUsageRecord[]) {
 	const prompts = records.filter((record) => record.operation === "prompt");
 	return {
 		groups,
+		coalescedEmbeddings: embeddingLookups.filter((r) => r.coalesced).length,
 		embeddingCache: {
 			lookups: embeddingLookups.length,
 			hits: embeddingLookups.filter((record) => record.cacheHit).length,

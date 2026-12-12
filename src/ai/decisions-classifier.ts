@@ -8,6 +8,7 @@ import {
 } from "../operation-deadline.ts";
 import { getOpenAIClient } from "./openai-client.ts";
 import { DEFAULT_OPENAI_DECISIONS_MODEL } from "./platform.ts";
+import { measuredAttempt } from "./provider-usage.ts";
 import type { ClassifierQuestions } from "./typed-classifier.ts";
 
 const decisionsResponse = z.object({
@@ -56,23 +57,28 @@ export async function evaluateWithDecisions(
 	const signal = requestSignal(2000);
 	try {
 		signal.throwIfAborted();
-		const result = await abortable(
-			getOpenAIClient().decisions.create(
-				{
-					model: DEFAULT_OPENAI_DECISIONS_MODEL,
-					input: [
+		const result = await measuredAttempt(
+			`openai:${DEFAULT_OPENAI_DECISIONS_MODEL}`,
+			() =>
+				abortable(
+					getOpenAIClient().decisions.create(
 						{
-							type: "message",
-							role: "user",
-							content: [{ type: "input_json", data: state }],
+							model: DEFAULT_OPENAI_DECISIONS_MODEL,
+							input: [
+								{
+									type: "message",
+									role: "user",
+									content: [{ type: "input_json", data: state }],
+								},
+							],
+							questions: requestQuestions,
 						},
-					],
-					questions: requestQuestions,
-				},
-				{ signal, maxRetries: 0 },
-			),
-			signal,
-		);
+						{ signal, maxRetries: 0 },
+					),
+					signal,
+				),
+			"classifier-decisions",
+		)();
 		currentOperationSignal()?.throwIfAborted();
 		const parsed = decisionsResponse.safeParse(result);
 		if (

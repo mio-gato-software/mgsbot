@@ -9,6 +9,13 @@ Living document. Rules:
 
 ## Pending
 
+### Compare prompt reuse and decision quality on representative traffic
+
+- **Why:** extraction can now mark an explicit prefix on supported direct OpenAI models. Lookup caching and moving the agenda clock are separate opt-in experiments. Synthetic tests establish message integrity but cannot establish actual savings or model decision quality.
+- **What to do:** compare matched windows with `bun run memory:stats --since=YYYY-MM-DD`, including read/write coverage, cost, retry rates and latency per transport. Replay synthetic multi-turn, time, permissions, voice and group cases with an isolated store and disabled delivery before enabling any order change. Evaluate grouping static tool instructions separately from dynamic weather time, speaker, memory and lookup budgets. Keep real usage and evaluation data private.
+- **Size:** Medium once representative traffic and model evaluation are available.
+- Added 2026-12-12.
+
 ### Check deduplication candidate coverage in multi-participant chats
 
 - **Why:** the first participant can fill the extractor's saved-fact list before later participants are considered. Corrections or confirmations later in the same block may lack the relevant prior facts.

@@ -11,10 +11,12 @@ import { EmbeddingCache } from "./embedding-cache.ts";
 import { log, summarizeError } from "./logger.ts";
 import { recordMemoryUsage } from "./memory/usage-metrics.ts";
 import {
+	abortable,
 	abortableDelay,
 	currentOperationSignal,
 	EMBEDDING_TIMEOUT_MS,
 	withDeadline,
+	withSharedOperationSignal,
 } from "./operation-deadline.ts";
 import { memoryPath } from "./runtime-paths.ts";
 
@@ -90,6 +92,13 @@ export async function generateEmbedding(text: string): Promise<number[]> {
 	);
 }
 
+interface PendingEmbedding {
+	controller: AbortController;
+	result: Promise<number[]>;
+	waiters: number;
+}
+const inFlight = new Map<string, PendingEmbedding>();
+
 async function generateEmbeddingWithinDeadline(
 	text: string,
 ): Promise<number[]> {
@@ -112,6 +121,44 @@ async function generateEmbeddingWithinDeadline(
 		return cached;
 	}
 
+	const signal = currentOperationSignal();
+	signal?.throwIfAborted();
+	const model = `${resolveEmbeddingProvider()}:${getEmbeddingModel()}`;
+	const key = `${model}:${hash}`;
+	let pending = inFlight.get(key);
+	if (!pending) {
+		const controller = new AbortController();
+		const result = withSharedOperationSignal(controller.signal, () =>
+			requestEmbedding(text, cache, hash),
+		);
+		pending = { controller, result, waiters: 0 };
+		inFlight.set(key, pending);
+	} else {
+		void recordMemoryUsage({
+			operation: "embedding",
+			model,
+			status: "ok",
+			coalesced: true,
+			inputChars: text.length,
+		});
+	}
+	pending.waiters++;
+	try {
+		const vector = await abortable(pending.result, signal);
+		return vector.slice();
+	} finally {
+		if (--pending.waiters === 0) {
+			inFlight.delete(key);
+			pending.controller.abort();
+		}
+	}
+}
+
+async function requestEmbedding(
+	text: string,
+	cache: EmbeddingCache | undefined,
+	hash: string,
+) {
 	const MAX_RETRIES = 3;
 	let lastError: unknown;
 	const provider = resolveEmbeddingProvider();
@@ -142,7 +189,7 @@ async function generateEmbeddingWithinDeadline(
 				log.warn("[embeddings] Cache write failed:", summarizeError(error));
 			}
 			log.debug(
-				`[embeddings:${provider}] Generated embedding for: "${text.slice(0, 60)}..."`,
+				`[embeddings:${provider}] Generated embedding for ${text.length} characters`,
 			);
 			return embedding;
 		} catch (err: unknown) {

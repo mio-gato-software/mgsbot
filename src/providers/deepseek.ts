@@ -1,8 +1,8 @@
 import OpenAI from "openai";
+import { measuredRetry } from "../ai/provider-usage.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS, operationFetch } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 interface DeepSeekMessage {
@@ -63,20 +63,23 @@ export class DeepSeekChatProvider implements ChatProvider {
 			"messages",
 		);
 
-		const response = await withRetry(async () => {
-			const request: DeepSeekChatCompletionRequest = {
-				model: this.model,
-				messages: deepSeekMessages,
-				thinking: { type: "enabled" },
-				reasoning_effort: "high",
-				stream: false,
-			};
+		const response = await measuredRetry(
+			`${this.name}:${this.model}`,
+			async () => {
+				const request: DeepSeekChatCompletionRequest = {
+					model: this.model,
+					messages: deepSeekMessages,
+					thinking: { type: "enabled" },
+					reasoning_effort: "high",
+					stream: false,
+				};
 
-			// Widen to the SDK param type: `thinking` is a DeepSeek-only extension field.
-			return await this.client.chat.completions.create(
-				request as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-			);
-		});
+				// Widen to the SDK param type: `thinking` is a DeepSeek-only extension field.
+				return await this.client.chat.completions.create(
+					request as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+				);
+			},
+		);
 
 		const text = response.choices?.[0]?.message?.content ?? "";
 

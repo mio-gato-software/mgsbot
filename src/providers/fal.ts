@@ -1,9 +1,13 @@
+import {
+	measuredRetry,
+	providerUsage,
+	withFailedUsage,
+} from "../ai/provider-usage.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
 import { resolveChatModel } from "../provider-options.ts";
 import { ResearchFailure } from "../research-failure.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 interface FalResponse {
@@ -13,6 +17,10 @@ interface FalResponse {
 		cost?: number;
 		prompt_tokens?: number;
 		completion_tokens?: number;
+		prompt_tokens_details?: {
+			cached_tokens?: number;
+			cache_write_tokens?: number;
+		};
 	};
 	error?: string;
 	partial?: boolean;
@@ -42,13 +50,21 @@ export class FalChatProvider implements ChatProvider {
 		systemPrompt: string,
 		messages: ChatMessage[],
 	): Promise<string> {
-		return (await this.generateResponseWithUsage(systemPrompt, messages)).text;
+		const data = await measuredRetry(`${this.name}:${this.model}`, () =>
+			this.request(systemPrompt, messages),
+		);
+		return data.output ?? "";
 	}
 
+	// The background worker owns retries and telemetry for this path.
 	async generateResponseWithUsage(
 		systemPrompt: string,
 		messages: ChatMessage[],
 	) {
+		const data = await this.request(systemPrompt, messages);
+		return { text: data.output ?? "", usage: providerUsage(data) };
+	}
+	private async request(systemPrompt: string, messages: ChatMessage[]) {
 		const prompt = messages
 			.map((msg) =>
 				msg.role === "user"
@@ -65,59 +81,51 @@ export class FalChatProvider implements ChatProvider {
 			"messages",
 		);
 
-		const data = await withRetry(async () => {
-			const response = await fetch("https://fal.run/openrouter/router", {
-				method: "POST",
-				headers: {
-					Authorization: `Key ${this.apiKey}`,
-					"Content-Type": "application/json",
-				},
-				body: JSON.stringify({
-					model: this.model,
-					// A malformed surrogate from any upstream preview must not poison the request.
-					system_prompt: systemPrompt.toWellFormed(),
-					prompt: prompt.toWellFormed(),
-					temperature: 0.7,
-					reasoning: this.reasoning,
-				}),
-				signal: requestSignal(this.timeoutMs),
-			});
-			if (!response.ok) {
-				await response.body?.cancel().catch(() => {});
-				throw new ProviderHttpError("fal.ai API error", response.status);
-			}
-			const result = (await response.json()) as FalResponse;
-			if (result.error)
-				throw new ResearchFailure(
-					"generation",
-					"fal.ai reported a model error",
-				);
-			if (!result.output?.trim() || result.partial)
-				throw Object.assign(
+		const response = await fetch("https://fal.run/openrouter/router", {
+			method: "POST",
+			headers: {
+				Authorization: `Key ${this.apiKey}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				model: this.model,
+				// A malformed surrogate from any upstream preview must not poison the request.
+				system_prompt: systemPrompt.toWellFormed(),
+				prompt: prompt.toWellFormed(),
+				temperature: 0.7,
+				reasoning: this.reasoning,
+			}),
+			signal: requestSignal(this.timeoutMs),
+		});
+		if (!response.ok) {
+			await response.body?.cancel().catch(() => {});
+			throw new ProviderHttpError("fal.ai API error", response.status);
+		}
+		const result = (await response.json()) as FalResponse;
+		if (result.error)
+			throw withFailedUsage(
+				new ResearchFailure("generation", "fal.ai reported a model error"),
+				result,
+			);
+		if (!result.output?.trim() || result.partial)
+			throw withFailedUsage(
+				Object.assign(
 					new ResearchFailure(
 						"empty_response",
 						`fal.ai returned empty or partial output for ${this.model}`,
 					),
 					{ status: 503 },
-				);
-			return result;
-		});
+				),
+				result,
+			);
 
-		if (data.usage) {
+		if (result.usage) {
 			log.debug(
-				`[tokens:fal] in=${data.usage.prompt_tokens ?? 0} out=${data.usage.completion_tokens ?? 0} cost=${data.usage.cost ?? "?"}`,
+				`[tokens:fal] in=${result.usage.prompt_tokens ?? 0} out=${result.usage.completion_tokens ?? 0} cost=${result.usage.cost ?? "?"}`,
 			);
 		}
 
-		const text = data.output ?? "";
-
-		return {
-			text,
-			usage: {
-				inputTokens: data.usage?.prompt_tokens,
-				outputTokens: data.usage?.completion_tokens,
-			},
-		};
+		return result;
 	}
 }
 

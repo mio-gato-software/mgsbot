@@ -12,13 +12,28 @@ import { FalChatProvider } from "../providers/fal.ts";
 import { type ChatMessage, createChatProvider } from "../providers/index.ts";
 import { withRetry } from "../utils.ts";
 import { createGoogleClient } from "./google-client.ts";
-import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
+import {
+	cacheableText,
+	getOpenAIClient,
+	openaiReasoningConfig,
+} from "./openai-client.ts";
 import {
 	resolveBackgroundModel,
 	resolveBackgroundProvider,
 	resolveOpenAIBackgroundReasoningEffort,
 	supportProviderHasKey,
 } from "./platform.ts";
+import {
+	providerUsage,
+	usageForError,
+	withUsageContext,
+} from "./provider-usage.ts";
+
+interface BackgroundOptions {
+	allowChatFallback?: boolean;
+	reasoning?: boolean;
+	systemCachePrefixLength?: number;
+}
 
 interface BackgroundResult {
 	text: string;
@@ -68,12 +83,7 @@ async function generateGeminiBackgroundResponse(
 	});
 	return {
 		text: response.text ?? "",
-		usage: {
-			inputTokens: response.usageMetadata?.promptTokenCount,
-			outputTokens: response.usageMetadata?.candidatesTokenCount,
-			cachedInputTokens: response.usageMetadata?.cachedContentTokenCount,
-			reasoningTokens: response.usageMetadata?.thoughtsTokenCount,
-		},
+		usage: providerUsage(response),
 	};
 }
 
@@ -81,36 +91,46 @@ async function generateOpenAIBackgroundResponse(
 	systemPrompt: string,
 	messages: ChatMessage[],
 	model: string,
-	reasoning = false,
+	options: BackgroundOptions,
 ): Promise<BackgroundResult> {
 	const input = [
 		...(systemPrompt
-			? [{ role: "system" as const, content: systemPrompt }]
+			? [
+					{
+						role: "system" as const,
+						content: cacheableText(
+							model,
+							systemPrompt,
+							options.systemCachePrefixLength,
+						),
+					},
+				]
 			: []),
 		...messages.map((msg) => ({
 			role: msg.role as "user" | "assistant",
-			content: msg.content,
+			content:
+				msg.role === "user"
+					? cacheableText(model, msg.content, msg.cachePrefixLength)
+					: msg.content,
 		})),
 	];
 	const response = await getOpenAIClient().responses.create(
 		{
 			model,
 			input,
+			...(input.some((item) => Array.isArray(item.content))
+				? { prompt_cache_options: { mode: "explicit" as const } }
+				: {}),
 			...openaiReasoningConfig(
 				model,
-				reasoning ? "low" : resolveOpenAIBackgroundReasoningEffort(),
+				options.reasoning ? "low" : resolveOpenAIBackgroundReasoningEffort(),
 			),
 		},
 		{ timeout: BACKGROUND_TIMEOUT_MS },
 	);
 	return {
 		text: response.output_text ?? "",
-		usage: {
-			inputTokens: response.usage?.input_tokens,
-			outputTokens: response.usage?.output_tokens,
-			cachedInputTokens: response.usage?.input_tokens_details?.cached_tokens,
-			reasoningTokens: response.usage?.output_tokens_details?.reasoning_tokens,
-		},
+		usage: providerUsage(response),
 	};
 }
 
@@ -118,7 +138,7 @@ export async function generateBackgroundResponse(
 	systemPrompt: string,
 	messages: ChatMessage[],
 	operation = "background",
-	options: { allowChatFallback?: boolean; reasoning?: boolean } = {},
+	options: BackgroundOptions = {},
 ): Promise<string> {
 	return (
 		await generateBackgroundResponseWithModel(
@@ -134,7 +154,7 @@ export async function generateBackgroundResponseWithModel(
 	systemPrompt: string,
 	messages: ChatMessage[],
 	operation = "background",
-	options: { allowChatFallback?: boolean; reasoning?: boolean } = {},
+	options: BackgroundOptions = {},
 ): Promise<{ text: string; model: string }> {
 	return withDeadline("background generation", BACKGROUND_TIMEOUT_MS, () =>
 		generateBackgroundWithinDeadline(
@@ -150,7 +170,7 @@ async function generateBackgroundWithinDeadline(
 	systemPrompt: string,
 	messages: ChatMessage[],
 	operation: string,
-	options: { allowChatFallback?: boolean; reasoning?: boolean },
+	options: BackgroundOptions,
 ): Promise<{ text: string; model: string }> {
 	const provider = resolveBackgroundProvider();
 	const model = backgroundModelId();
@@ -181,7 +201,7 @@ async function generateBackgroundWithinDeadline(
 										systemPrompt,
 										messages,
 										model,
-										options.reasoning,
+										options,
 									)
 								: generateGeminiBackgroundResponse(
 										systemPrompt,
@@ -204,6 +224,7 @@ async function generateBackgroundWithinDeadline(
 							operation,
 							model: `${provider}:${model}`,
 							status: "error",
+							...usageForError(error),
 							attempt,
 							inputChars,
 							durationMs: Date.now() - start,
@@ -241,29 +262,9 @@ async function generateBackgroundWithinDeadline(
 	}
 
 	const chat = createChatProvider();
-	const start = Date.now();
-	try {
-		const text = await generateResponse(systemPrompt, messages);
-		// The chat-provider interface exposes text only. Leave unavailable token counts unset.
-		await recordMemoryUsage({
-			operation,
-			model: `${chat.name}:${chat.model}`,
-			fallback: true,
-			status: "ok",
-			inputChars,
-			outputChars: text.length,
-			durationMs: Date.now() - start,
-		});
-		return { text, model: `${chat.name}:${chat.model}` };
-	} catch (error) {
-		await recordMemoryUsage({
-			operation,
-			model: `${chat.name}:${chat.model}`,
-			fallback: true,
-			status: "error",
-			inputChars,
-			durationMs: Date.now() - start,
-		});
-		throw error;
-	}
+	const text = await withUsageContext(
+		{ operation, fallback: true, inputChars },
+		() => generateResponse(systemPrompt, messages),
+	);
+	return { text, model: `${chat.name}:${chat.model}` };
 }

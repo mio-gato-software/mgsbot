@@ -272,7 +272,7 @@ ${options.earlierContext.trim()}
 			? "\nGenerate a fresh extraction from the conversation below. Return exactly one complete JSON object matching the requested fields. Check that the object has balanced braces, quoted property names, and escaped quotes inside strings. Use empty arrays for unsupported facts or signals."
 			: "");
 
-	const userMessage = `Analyze this conversation and extract:
+	const instructions = `Analyze this conversation and extract:
 
 1. **Episode summary**: A brief sentence describing what the conversation was about, explicitly naming who did or said what. For news/web discussions, preserve only the personal interaction or a durable interest the user expressed, not article details, headlines, statistics, or a news digest. Temporary web context has its own expiring cache.
 2. **Importance**: 1-5 (5 = very important to the people or relationship). A major world event is not automatically an important personal episode. News-only exchanges with no lasting personal significance should be 1.
@@ -318,7 +318,8 @@ ${getTraitDefinitionsForPrompt()}
 
 If the conversation shows no clear signals, leave traitChanges empty.
 Each delta must be between -0.15 and +0.15.
-${speakersSection}${contextSection}
+`;
+	const userMessage = `${instructions}${speakersSection}${contextSection}
 Respond ONLY with JSON:
 {"summary": "brief summary", "importance": 1-5, "confirmedFacts": [], "facts": [{"content": "third-person fact naming the PERSON", "category": "person|group|rule|event", "subject": "name (only if person)", "subjectId": "speaker ref like P1 (only if person is a listed speaker)", "context": "why it matters", "importance": 1-5, "permanent": false, "supersedes": []}], "personalitySignals": {"traitChanges": [{"trait": "warmth", "delta": 0.1, "reason": "reason for the change", "directToBot": true, "evidence": "exact user quote addressed to the bot"}]}}
 
@@ -329,7 +330,13 @@ ${recentMessages}`;
 
 	const { text, model } = await generateBackgroundResponseWithModel(
 		systemPrompt,
-		[{ role: "user", content: userMessage }],
+		[
+			{
+				role: "user",
+				content: userMessage,
+				cachePrefixLength: instructions.length,
+			},
+		],
 		"extraction",
 	);
 

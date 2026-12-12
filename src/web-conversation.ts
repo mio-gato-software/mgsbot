@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { generateResponse } from "./ai/core.ts";
+import { withUsageContext } from "./ai/provider-usage.ts";
 import { searchWithPreferences } from "./commitments/search.ts";
 import { log } from "./logger.ts";
 import {
@@ -273,6 +274,7 @@ export async function generateWithWebSearch(
 		let evidenceChars = 0;
 		let lookups = 0;
 		let recovered = false;
+		let sharedPrefixLength: number | undefined;
 		const generateStep = async (
 			system: string,
 			budget: () => number,
@@ -283,7 +285,20 @@ export async function generateWithWebSearch(
 						? "recovery research generation"
 						: "primary research generation",
 					Math.max(1, Math.min(CHAT_TIMEOUT_MS, budget())),
-					() => generate(system, messages),
+					() =>
+						withUsageContext(
+							{
+								operation:
+									input.delivery === "scheduled"
+										? "scheduled-research"
+										: lookups
+											? "chat-lookup"
+											: "chat",
+								fallback: recovered || undefined,
+								systemPrefixLength: sharedPrefixLength,
+							},
+							() => generate(system, messages),
+						),
 				);
 				if (!output.trim())
 					throw new ResearchFailure(
@@ -439,6 +454,9 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 			LOOKUP_INSTRUCTIONS +
 			deliveryInstructions;
 
+		// A one-step chat can pay for a write it never reuses. Evaluate separately.
+		if (process.env.OPENAI_LOOKUP_PROMPT_CACHE === "true")
+			sharedPrefixLength = prompt.length;
 		while (lookups < maxLookups) {
 			if (planningTime() <= 0) {
 				stopReason =

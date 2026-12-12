@@ -33,6 +33,15 @@ export function isTimeoutError(error: unknown): boolean {
 	return false;
 }
 
+// Shared work must outlive any one caller. Each waiter retains its own
+// registered deadline and the last one out cancels the shared transport.
+export function withSharedOperationSignal<T>(
+	signal: AbortSignal,
+	work: () => Promise<T>,
+) {
+	return operations.run(signal, work);
+}
+
 export function currentOperationSignal(): AbortSignal | undefined {
 	return operations.getStore();
 }

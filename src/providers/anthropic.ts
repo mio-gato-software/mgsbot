@@ -1,8 +1,8 @@
+import { measuredRetry } from "../ai/provider-usage.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
 import { resolveChatModel } from "../provider-options.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 interface AnthropicMessage {
@@ -70,7 +70,7 @@ export class AnthropicChatProvider implements ChatProvider {
 			"messages",
 		);
 
-		const data = await withRetry(async () => {
+		const data = await measuredRetry(`${this.name}:${this.model}`, async () => {
 			const response = await fetch("https://api.anthropic.com/v1/messages", {
 				method: "POST",
 				headers: {
