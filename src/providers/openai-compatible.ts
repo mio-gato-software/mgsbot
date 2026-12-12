@@ -1,8 +1,8 @@
+import { measuredRetry } from "../ai/provider-usage.ts";
 import { alertOwner, errorSummary } from "../alerts.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS, requestSignal } from "../operation-deadline.ts";
 import { ProviderHttpError } from "../provider-http-error.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 export interface OpenAiCompatibleResponse {
@@ -76,9 +76,11 @@ export class OpenAiCompatibleChatProvider implements ChatProvider {
 		messages: Array<{ role: string; content: unknown }>,
 		logContext = "",
 	): Promise<string> {
-		const data = await withRetry(async () => {
-			return await this.fetchCompletion(messages, logContext);
-		}).catch(async (error: unknown) => {
+		const data = await measuredRetry(
+			`${this.name}:${this.model}`,
+			() => this.fetchCompletion(messages, logContext),
+			logContext === ":vision" ? "vision" : "chat",
+		).catch(async (error: unknown) => {
 			// Retries exhausted: notify the owner (rate-limited), then rethrow
 			await alertOwner(
 				"chat-provider",

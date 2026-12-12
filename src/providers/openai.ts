@@ -1,10 +1,14 @@
 import type OpenAI from "openai";
-import { getOpenAIClient, openaiReasoningConfig } from "../ai/openai-client.ts";
+import {
+	cacheableText,
+	getOpenAIClient,
+	openaiReasoningConfig,
+} from "../ai/openai-client.ts";
+import { measuredRetry, systemPrefixLength } from "../ai/provider-usage.ts";
 import { describeImagePrompt } from "../ai/vision-prompt.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 // Deliberately not extending OpenAiCompatibleChatProvider: this uses the
@@ -28,8 +32,13 @@ export class OpenAIChatProvider implements ChatProvider {
 		systemPrompt: string,
 		messages: ChatMessage[],
 	): Promise<string> {
+		const system = cacheableText(
+			this.model,
+			systemPrompt,
+			systemPrefixLength(),
+		);
 		const input = [
-			{ role: "system" as const, content: systemPrompt },
+			{ role: "system" as const, content: system },
 			...messages.map((msg) => ({
 				role: msg.role as "user" | "assistant",
 				content:
@@ -54,17 +63,19 @@ export class OpenAIChatProvider implements ChatProvider {
 			"messages",
 		);
 
-		const response = await withRetry(async () => {
-			const res = await this.client.responses.create(
+		const response = await measuredRetry(`${this.name}:${this.model}`, () =>
+			this.client.responses.create(
 				{
 					model: this.model,
 					input,
+					...(Array.isArray(system)
+						? { prompt_cache_options: { mode: "explicit" as const } }
+						: {}),
 					...openaiReasoningConfig(this.model),
 				},
 				{ timeout: CHAT_TIMEOUT_MS },
-			);
-			return res;
-		});
+			),
+		);
 
 		const text = response.output_text ?? "";
 
@@ -86,29 +97,31 @@ export class OpenAIChatProvider implements ChatProvider {
 
 		log.debug("[OpenAIChatProvider] describeImage using model", this.model);
 
-		const response = await withRetry(async () => {
-			const res = await this.client.responses.create(
-				{
-					model: this.model,
-					input: [
-						{
-							role: "user",
-							content: [
-								{ type: "input_text", text: prompt },
-								{
-									type: "input_image",
-									image_url: `data:${mimeType};base64,${imageBase64}`,
-									detail: "auto",
-								},
-							],
-						},
-					],
-					...openaiReasoningConfig(this.model),
-				},
-				{ timeout: CHAT_TIMEOUT_MS },
-			);
-			return res;
-		});
+		const response = await measuredRetry(
+			`${this.name}:${this.model}`,
+			() =>
+				this.client.responses.create(
+					{
+						model: this.model,
+						input: [
+							{
+								role: "user",
+								content: [
+									{ type: "input_text", text: prompt },
+									{
+										type: "input_image",
+										image_url: `data:${mimeType};base64,${imageBase64}`,
+										detail: "auto",
+									},
+								],
+							},
+						],
+						...openaiReasoningConfig(this.model),
+					},
+					{ timeout: CHAT_TIMEOUT_MS },
+				),
+			"vision",
+		);
 
 		const text = response.output_text ?? "";
 

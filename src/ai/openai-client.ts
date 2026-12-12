@@ -36,3 +36,24 @@ export function openaiReasoningConfig(
 		return { reasoning: { effort: DEFAULT_OPENAI_REASONING_EFFORT } };
 	return { reasoning: { effort } };
 }
+
+// Only opt known direct Responses models into explicit writes. The suffix
+// changes per request and should not incur its own cache-write charge.
+export function cacheableText(model: string, text: string, end?: number) {
+	if (
+		!end ||
+		end <= 0 ||
+		end >= text.length ||
+		process.env.OPENAI_PROMPT_CACHE === "false" ||
+		(model !== "gpt-6-luna" && model !== "gpt-6.2-sol")
+	)
+		return text;
+	return [
+		{
+			type: "input_text" as const,
+			text: text.slice(0, end),
+			prompt_cache_breakpoint: { mode: "explicit" as const },
+		},
+		{ type: "input_text" as const, text: text.slice(end) },
+	];
+}

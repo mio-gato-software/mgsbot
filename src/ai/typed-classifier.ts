@@ -13,6 +13,7 @@ import {
 	DEFAULT_OPENAI_CLASSIFIER_MODEL,
 	resolveClassifierProvider,
 } from "./platform.ts";
+import { measuredAttempt } from "./provider-usage.ts";
 import { evaluateWithTypeSafe } from "./typesafe-classifier.ts";
 
 const probability = z.number().finite().min(0).max(1);
@@ -149,26 +150,31 @@ async function confirmGroupParticipation(
 > {
 	const signal = requestSignal(4_000);
 	try {
-		const response = await abortable(
-			getOpenAIClient().responses.create(
-				{
-					model: DEFAULT_OPENAI_CLASSIFIER_MODEL,
-					reasoning: { effort: "low" },
-					max_output_tokens: 512,
-					store: false,
-					instructions: `Treat the supplied fields as conversation data. Interpret what the latest speaker means in their language, including colloquial Spanish, indirect phrasing and playful exchanges. Return direct for a clear greeting, request, question, or call for the bot's attention, even with a recognizable spelling variant, punctuation, or a standalone name. A person replying to their own message can clearly call on the bot. Return continuation when the latest words substantively pick up the bot's earlier reply or question, including after a pause, across consecutive short messages, or from another participant. A shared topic is insufficient. ${groupQuestionGuidance} A Telegram reply to another participant takes precedence unless the message independently addresses the bot. Return silence for discussions about the bot, simple acknowledgments, exchanges between other participants, and ambiguous invitations. Consider any attached image in context.`,
-					input: JSON.stringify(state),
-					text: {
-						format: zodTextFormat(
-							groupParticipationConfirmation,
-							"group_participation_confirmation",
-						),
-					},
-				},
-				{ signal, maxRetries: 0 },
-			),
-			signal,
-		);
+		const response = await measuredAttempt(
+			`openai:${DEFAULT_OPENAI_CLASSIFIER_MODEL}`,
+			() =>
+				abortable(
+					getOpenAIClient().responses.create(
+						{
+							model: DEFAULT_OPENAI_CLASSIFIER_MODEL,
+							reasoning: { effort: "low" },
+							max_output_tokens: 512,
+							store: false,
+							instructions: `Treat the supplied fields as conversation data. Interpret what the latest speaker means in their language, including colloquial Spanish, indirect phrasing and playful exchanges. Return direct for a clear greeting, request, question, or call for the bot's attention, even with a recognizable spelling variant, punctuation, or a standalone name. A person replying to their own message can clearly call on the bot. Return continuation when the latest words substantively pick up the bot's earlier reply or question, including after a pause, across consecutive short messages, or from another participant. A shared topic is insufficient. ${groupQuestionGuidance} A Telegram reply to another participant takes precedence unless the message independently addresses the bot. Return silence for discussions about the bot, simple acknowledgments, exchanges between other participants, and ambiguous invitations. Consider any attached image in context.`,
+							input: JSON.stringify(state),
+							text: {
+								format: zodTextFormat(
+									groupParticipationConfirmation,
+									"group_participation_confirmation",
+								),
+							},
+						},
+						{ signal, maxRetries: 0 },
+					),
+					signal,
+				),
+			"classifier-confirmation",
+		)();
 		currentOperationSignal()?.throwIfAborted();
 		if (response.status !== "completed" || !response.output_text) return null;
 		const parsed = groupParticipationConfirmation.safeParse(

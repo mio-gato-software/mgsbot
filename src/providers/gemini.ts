@@ -5,10 +5,10 @@ import type {
 	Part,
 } from "@google/genai";
 import { createGoogleClient } from "../ai/google-client.ts";
+import { measuredRetry } from "../ai/provider-usage.ts";
 import { log } from "../logger.ts";
 import { CHAT_TIMEOUT_MS } from "../operation-deadline.ts";
 import { resolveChatModel } from "../provider-options.ts";
-import { withRetry } from "../utils.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
 function logTokenUsage(label: string, response: GenerateContentResponse): void {
@@ -76,7 +76,7 @@ export class GeminiChatProvider implements ChatProvider {
 			"content entries",
 		);
 
-		const response = await withRetry(() =>
+		const response = await measuredRetry(`${this.name}:${this.model}`, () =>
 			this.ai.models.generateContent({
 				model: this.model,
 				config: {

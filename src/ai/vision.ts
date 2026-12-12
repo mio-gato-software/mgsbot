@@ -13,7 +13,6 @@ import {
 } from "../operation-deadline.ts";
 import { createChatProvider } from "../providers/index.ts";
 import { supportsVision } from "../providers/types.ts";
-import { withRetry } from "../utils.ts";
 import { createGoogleClient } from "./google-client.ts";
 import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
 import {
@@ -24,6 +23,7 @@ import {
 	resolveYouTubeProvider,
 	supportProviderHasKey,
 } from "./platform.ts";
+import { measuredRetry } from "./provider-usage.ts";
 import { describeImagePrompt } from "./vision-prompt.ts";
 
 export { DESCRIBE_IMAGE_PROMPT, describeImagePrompt } from "./vision-prompt.ts";
@@ -51,11 +51,14 @@ async function describeImageWithGemini(
 		{ inlineData: { mimeType, data: base64Data } },
 		{ text: describeImagePrompt(caption) },
 	];
-	const response = await withRetry(() =>
-		getAI().models.generateContent({
-			model: resolveGeminiVisionModel(),
-			contents: createUserContent(parts),
-		}),
+	const response = await measuredRetry(
+		`gemini:${resolveGeminiVisionModel()}`,
+		() =>
+			getAI().models.generateContent({
+				model: resolveGeminiVisionModel(),
+				contents: createUserContent(parts),
+			}),
+		"vision",
 	);
 	logTokenUsage("describeImage", response);
 	return response.text ?? "[image description failed]";
@@ -66,24 +69,27 @@ async function describeImageWithOpenAI(
 	mimeType: string,
 	caption?: string,
 ): Promise<string> {
-	const response = await withRetry(() =>
-		getOpenAIClient().responses.create({
-			model: resolveOpenAIVisionModel(),
-			input: [
-				{
-					role: "user",
-					content: [
-						{ type: "input_text", text: describeImagePrompt(caption) },
-						{
-							type: "input_image",
-							image_url: `data:${mimeType};base64,${base64Data}`,
-							detail: "auto",
-						},
-					],
-				},
-			],
-			...openaiReasoningConfig(resolveOpenAIVisionModel()),
-		}),
+	const response = await measuredRetry(
+		`openai:${resolveOpenAIVisionModel()}`,
+		() =>
+			getOpenAIClient().responses.create({
+				model: resolveOpenAIVisionModel(),
+				input: [
+					{
+						role: "user",
+						content: [
+							{ type: "input_text", text: describeImagePrompt(caption) },
+							{
+								type: "input_image",
+								image_url: `data:${mimeType};base64,${base64Data}`,
+								detail: "auto",
+							},
+						],
+					},
+				],
+				...openaiReasoningConfig(resolveOpenAIVisionModel()),
+			}),
+		"vision",
 	);
 	return response.output_text ?? "[image description failed]";
 }
@@ -154,11 +160,14 @@ export async function analyzeYouTube(
 			{ text: prompt },
 		];
 
-		const response = await withRetry(() =>
-			getAI().models.generateContent({
-				model: resolveGeminiVisionModel(),
-				contents: createUserContent(parts),
-			}),
+		const response = await measuredRetry(
+			`gemini:${resolveGeminiVisionModel()}`,
+			() =>
+				getAI().models.generateContent({
+					model: resolveGeminiVisionModel(),
+					contents: createUserContent(parts),
+				}),
+			"youtube",
 		);
 
 		logTokenUsage("analyzeYouTube", response);

@@ -20,6 +20,7 @@ import {
 	resolveOpenAIClassifierReasoningEffort,
 	supportProviderHasKey,
 } from "./platform.ts";
+import { measuredAttempt, withUsageContext } from "./provider-usage.ts";
 import {
 	classifyWithTypedProvider,
 	editIntentWithTypedProvider,
@@ -202,11 +203,13 @@ async function runSingleWordClassifier(
 	const provider = resolveLegacyClassifierProvider();
 	if (supportProviderHasKey(provider)) {
 		if (provider === "fal") {
-			return await new FalChatProvider(
-				resolveLegacyClassifierModel(),
-				"CLASSIFIER_PROVIDER=fal",
-				false,
-			).generateResponse("", [{ role: "user", content: prompt }]);
+			return await withUsageContext({ operation: "classifier" }, () =>
+				new FalChatProvider(
+					resolveLegacyClassifierModel(),
+					"CLASSIFIER_PROVIDER=fal",
+					false,
+				).generateResponse("", [{ role: "user", content: prompt }]),
+			);
 		}
 
 		if (provider === "openai") {
@@ -214,17 +217,23 @@ async function runSingleWordClassifier(
 			const effort = resolveOpenAIClassifierReasoningEffort();
 			const config = openaiReasoningConfig(model, effort);
 			const response = await withRetry(
-				() =>
-					getOpenAIClient().responses.create({
-						model,
-						input: [{ role: "user", content: prompt }],
-						max_output_tokens: openaiClassifierMaxOutputTokens(
-							maxOutputTokens,
-							config.reasoning?.effort ?? effort,
-						),
-						...(openAIModelSupportsReasoning(model) ? {} : { temperature: 0 }),
-						...config,
-					}),
+				measuredAttempt(
+					`openai:${model}`,
+					() =>
+						getOpenAIClient().responses.create({
+							model,
+							input: [{ role: "user", content: prompt }],
+							max_output_tokens: openaiClassifierMaxOutputTokens(
+								maxOutputTokens,
+								config.reasoning?.effort ?? effort,
+							),
+							...(openAIModelSupportsReasoning(model)
+								? {}
+								: { temperature: 0 }),
+							...config,
+						}),
+					"classifier",
+				),
 				2,
 				500,
 			);
@@ -232,15 +241,19 @@ async function runSingleWordClassifier(
 		}
 
 		const response = await withRetry(
-			() =>
-				getAI().models.generateContent({
-					model: resolveLegacyClassifierModel(),
-					contents: createUserContent([prompt]),
-					config: {
-						temperature: 0,
-						maxOutputTokens,
-					},
-				}),
+			measuredAttempt(
+				`gemini:${resolveLegacyClassifierModel()}`,
+				() =>
+					getAI().models.generateContent({
+						model: resolveLegacyClassifierModel(),
+						contents: createUserContent([prompt]),
+						config: {
+							temperature: 0,
+							maxOutputTokens,
+						},
+					}),
+				"classifier",
+			),
 			2,
 			500,
 		);
@@ -248,10 +261,14 @@ async function runSingleWordClassifier(
 	}
 
 	const chat = createChatProvider();
-	return await withRetry(
-		() => chat.generateResponse("", [{ role: "user", content: prompt }]),
-		2,
-		500,
+	return await withUsageContext(
+		{ operation: "classifier", fallback: true },
+		() =>
+			withRetry(
+				() => chat.generateResponse("", [{ role: "user", content: prompt }]),
+				2,
+				500,
+			),
 	);
 }
 

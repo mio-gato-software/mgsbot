@@ -6,7 +6,6 @@ import {
 import { toFile } from "openai";
 import { log, summarizeError } from "../logger.ts";
 import { abortableDelay, withCleanupDeadline } from "../operation-deadline.ts";
-import { withRetry } from "../utils.ts";
 import { createGoogleClient } from "./google-client.ts";
 import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
 import {
@@ -15,6 +14,7 @@ import {
 	resolveOpenAIDocumentModel,
 	supportProviderHasKey,
 } from "./platform.ts";
+import { measuredRetry } from "./provider-usage.ts";
 
 const MAX_POLL_ATTEMPTS = 30;
 const POLL_INTERVAL_MS = 1000;
@@ -64,14 +64,20 @@ async function analyzePdfWithGemini(
 			throw new Error(`Gemini PDF upload failed: state=${file.state}`);
 		}
 
-		const response = await withRetry(() =>
-			client.models.generateContent({
-				model: resolveGeminiDocumentModel(),
-				contents: createUserContent([
-					createPartFromUri(file.uri ?? "", file.mimeType ?? "application/pdf"),
-					analyzePdfPrompt(userRequest),
-				]),
-			}),
+		const response = await measuredRetry(
+			`gemini:${resolveGeminiDocumentModel()}`,
+			() =>
+				client.models.generateContent({
+					model: resolveGeminiDocumentModel(),
+					contents: createUserContent([
+						createPartFromUri(
+							file.uri ?? "",
+							file.mimeType ?? "application/pdf",
+						),
+						analyzePdfPrompt(userRequest),
+					]),
+				}),
+			"document",
 		);
 		const text = response.text?.trim();
 		if (!text) throw new Error("Gemini returned an empty PDF analysis");
@@ -104,20 +110,23 @@ async function analyzePdfWithOpenAI(
 	});
 
 	try {
-		const response = await withRetry(() =>
-			client.responses.create({
-				model: resolveOpenAIDocumentModel(),
-				input: [
-					{
-						role: "user",
-						content: [
-							{ type: "input_file", file_id: uploaded.id },
-							{ type: "input_text", text: analyzePdfPrompt(userRequest) },
-						],
-					},
-				],
-				...openaiReasoningConfig(resolveOpenAIDocumentModel()),
-			}),
+		const response = await measuredRetry(
+			`openai:${resolveOpenAIDocumentModel()}`,
+			() =>
+				client.responses.create({
+					model: resolveOpenAIDocumentModel(),
+					input: [
+						{
+							role: "user",
+							content: [
+								{ type: "input_file", file_id: uploaded.id },
+								{ type: "input_text", text: analyzePdfPrompt(userRequest) },
+							],
+						},
+					],
+					...openaiReasoningConfig(resolveOpenAIDocumentModel()),
+				}),
+			"document",
 		);
 		const text = response.output_text?.trim();
 		if (!text) throw new Error("OpenAI returned an empty PDF analysis");

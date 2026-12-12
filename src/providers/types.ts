@@ -7,6 +7,8 @@ export interface ChatMessage {
 	role: "user" | "assistant";
 	content: string;
 	mediaAttachment?: MediaAttachment;
+	// Exact character boundary supplied by the template, never inferred from user text.
+	cachePrefixLength?: number;
 }
 
 export interface ChatProvider {
