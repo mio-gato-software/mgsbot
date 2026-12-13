@@ -15,6 +15,7 @@ import {
 	webSourceSchema,
 } from "./web-search.ts";
 
+type CacheMode = "default" | "no-store";
 const HOUR = 60 * 60 * 1000;
 export const WORLD_CONTEXT_TTL_MS = 48 * HOUR;
 const entrySchema = z.object({
@@ -84,6 +85,7 @@ export class WorldContextService {
 		chatId: number,
 		url: string,
 		source: "lookup" | "shared-link" = "lookup",
+		cacheMode: CacheMode = "default",
 	): Promise<string> {
 		if (!this.isReadEnabled())
 			return "Page reading is disabled. No page was opened.";
@@ -97,9 +99,12 @@ export class WorldContextService {
 			(await readStore(path, pageCacheSchema, () => [])).filter(
 				(entry) => this.now() - entry.at < 5 * 60000,
 			);
-		return this.sharedLookup(key, async () => {
+		const sharedKey = cacheMode === "no-store" ? undefined : key;
+		return this.sharedLookup(sharedKey, async () => {
 			try {
-				const cached = (await load()).find((entry) => entry.key === key);
+				const cached =
+					cacheMode === "default" &&
+					(await load()).find((entry) => entry.key === key);
 				if (cached)
 					return `Recent page snapshot reused; no new visit.\n${cached.evidence}`;
 				const configured = Number(process.env.WEB_READ_DAILY_LIMIT ?? 60);
@@ -110,6 +115,7 @@ export class WorldContextService {
 					this.options.read ??
 					(source === "shared-link" ? fetchPublicWebPage : readPublicPage);
 				const evidence = JSON.stringify(await read(url));
+				if (cacheMode === "no-store") return evidence;
 				await this.serialized(async () => {
 					const entries = (await load()).filter((entry) => entry.key !== key);
 					await writeStore(
@@ -128,9 +134,10 @@ export class WorldContextService {
 	}
 
 	private async sharedLookup(
-		key: string,
+		key: string | undefined,
 		work: () => Promise<string>,
 	): Promise<string> {
+		if (key === undefined) return work();
 		const existing = this.inFlight.get(key);
 		if (existing) return existing;
 		const lookup = work();
@@ -301,7 +308,11 @@ export class WorldContextService {
 		});
 	}
 
-	async search(chatId: number, request: WebSearchRequest): Promise<string> {
+	async search(
+		chatId: number,
+		request: WebSearchRequest,
+		cacheMode: CacheMode = "default",
+	): Promise<string> {
 		if (!this.isEnabled())
 			return "Web search is disabled. No search was performed.";
 		if (hasPrivateQueryData(request.query))
@@ -313,15 +324,17 @@ export class WorldContextService {
 			query.toLocaleLowerCase(),
 			request.freshness,
 		]);
-		return this.sharedLookup(key, async () => {
+		const sharedKey = cacheMode === "no-store" ? undefined : key;
+		return this.sharedLookup(sharedKey, async () => {
 			try {
-				const cache = await this.serialized(() => this.load(file));
-				const hit = cache.entries.find(
-					(entry) =>
-						entry.query.toLocaleLowerCase() === query.toLocaleLowerCase() &&
-						entry.freshness === request.freshness &&
-						this.now() - entry.fetchedAt < HOUR,
-				);
+				const hit =
+					cacheMode === "default" &&
+					(await this.serialized(() => this.load(file))).entries.find(
+						(entry) =>
+							entry.query.toLocaleLowerCase() === query.toLocaleLowerCase() &&
+							entry.freshness === request.freshness &&
+							this.now() - entry.fetchedAt < HOUR,
+					);
 				if (hit)
 					return `Reused a recent search; no new request was made.\n${this.format(hit)}`;
 				const sources = await this.request({
@@ -337,6 +350,7 @@ export class WorldContextService {
 					fetchedAt: this.now(),
 					expiresAt: this.now() + WORLD_CONTEXT_TTL_MS,
 				};
+				if (cacheMode === "no-store") return this.format(entry);
 				try {
 					await this.serialized(async () => {
 						const latest = await this.load(file);

@@ -14,6 +14,7 @@ import {
 	saveSemanticStore,
 } from "../src/memory/semantic.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
+import { OngoingEvents } from "../src/ongoing-events.ts";
 import { weatherCurrent } from "../src/prompt/sections/activity.ts";
 import { rulesGroup, rulesNewPerson } from "../src/prompt/sections/rules.ts";
 import {
@@ -27,6 +28,9 @@ let chatId = 810001;
 function dependencies(): ConversationDependencies {
 	return {
 		...defaultConversationDependencies,
+		ongoingEvents: new OngoingEvents(async () => ({
+			answers: { event: { type: "choice", choice: "ordinary", confidence: 1 } },
+		})),
 		retrieve: async () => ({
 			relevantEpisodes: [],
 			relevantFacts: [],
@@ -321,6 +325,62 @@ test("a searched reply sends a notice first and keeps raw references out of sens
 	expect(messages[1]?.content).toContain("no está confirmado");
 	await backgroundTasks.drain();
 	expect(refreshes).toBe(1);
+});
+
+test("a live group reply waits for fresh evidence and only saves the verified answer", async () => {
+	const id = ++chatId;
+	const { ctx, spies } = makeMockContext({ chatId: id, chatType: "group" });
+	const services = dependencies();
+	const quote = "Despegue en curso";
+	const answer = "Ya despegó, ¡qué emoción!";
+	const steps: string[] = [];
+	services.ongoingEvents = new OngoingEvents(
+		async () => null,
+		async (_system, _messages, operation) => {
+			steps.push(operation ?? "");
+			return operation === "ongoing-event-identification"
+				? JSON.stringify({
+						kind: "new",
+						query: "Lanzamiento Nave Azul en directo",
+					})
+				: JSON.stringify({ status: "live", quote, supported: true });
+		},
+	);
+	services.web = {
+		isEnabled: () => true,
+		context: async () => "Cached snapshot",
+		refreshHeadlines: async () => {},
+		search: async () => {
+			steps.push("search");
+			expect(spies.replies).toHaveLength(0);
+			return JSON.stringify({
+				sources: [{ url: "https://example.org/mission", text: quote }],
+			});
+		},
+	};
+	services.generate = async (_system, history) => {
+		steps.push("generate");
+		expect(history.at(-1)?.content).toContain(quote);
+		expect(spies.replies).toHaveLength(0);
+		return answer;
+	};
+	await processConversation(
+		ctx,
+		"¿Salió ya la Nave Azul?",
+		"Ana",
+		{ mentionType: "reply" },
+		services,
+	);
+	expect(steps).toEqual([
+		"ongoing-event-identification",
+		"search",
+		"generate",
+		"ongoing-event-verification",
+	]);
+	expect(spies.replies.map((reply) => reply.text)).toEqual([answer]);
+	const history = (await loadSensory(id)).messages;
+	expect(history.at(-1)?.content).toBe(answer);
+	expect(JSON.stringify(history)).not.toContain(quote);
 });
 
 test("an open group question can look up public information without personal memory or agenda actions", async () => {

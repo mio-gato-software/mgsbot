@@ -1,0 +1,298 @@
+import { expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { OngoingEvents } from "../src/ongoing-events.ts";
+import { memoryPath } from "../src/runtime-paths.ts";
+import { generateWithWebSearch } from "../src/web-conversation.ts";
+import { WorldContextService } from "../src/world-context.ts";
+
+const query = "Azules vs Rojos 13 diciembre 2026 marcador en vivo";
+const url = "https://example.org/score";
+const live = "En la sexta entrada, Azules 3-2 Rojos";
+const ended = "Final, Azules 3-4 Rojos";
+const unavailable = "No pude confirmar la última actualización.";
+
+function choice(value: string, confidence = 1) {
+	return { answers: { event: { type: "choice", choice: value, confidence } } };
+}
+
+function fixture() {
+	const calls: string[] = [];
+	const contexts: Record<string, unknown>[] = [];
+	let now = Date.parse("2026-12-13T18:00:00-04:00");
+	const f = {
+		advance: (minutes: number) => {
+			now += 60_000 * minutes;
+		},
+		calls,
+		contexts,
+		decision: choice("identify") as unknown,
+		action: JSON.stringify({ kind: "new", query }),
+		result: live,
+		verdict: JSON.stringify({ status: "live", quote: live, supported: true }),
+		draft: "Con ese 3-2 todavía falta mucho.",
+	};
+	const ongoingEvents = new OngoingEvents(
+		async (state) => {
+			contexts.push(state);
+			return f.decision;
+		},
+		async (_prompt, messages, operation) => {
+			calls.push(operation ?? "");
+			if (operation === "ongoing-event-identification") return f.action;
+			const review = JSON.parse(messages[0]?.content ?? "");
+			expect(review.draft).toBe(f.draft);
+			expect(review.sources[0].text).toBe(f.result);
+			return f.verdict;
+		},
+		() => now,
+	);
+	const input = {
+		systemPrompt: "Persona",
+		chatId: 30,
+		ongoingEvents,
+		messages: [
+			{
+				role: "user" as const,
+				content: "Los Azules están jugando con los Rojos, ¿cómo lo ves?",
+			},
+		],
+		web: {
+			isEnabled: () => true,
+			refreshHeadlines: async () => {},
+			context: async () => {
+				calls.push("cache");
+				return "old";
+			},
+			search: async () => {
+				calls.push("search");
+				return JSON.stringify({ sources: [{ url, text: f.result }] });
+			},
+		},
+		announce: async () => {
+			calls.push("notice");
+		},
+		generate: async () => {
+			calls.push("draft");
+			return f.draft;
+		},
+	};
+	return {
+		f,
+		input,
+		ask: (content: string, chatId = 30) =>
+			generateWithWebSearch({
+				...input,
+				chatId,
+				messages: [{ role: "user", content }],
+			}),
+	};
+}
+
+test("verify before an opinion, recheck indirect follow-ups, and retire on a verified final", async () => {
+	const { f, input, ask } = fixture();
+	expect(await generateWithWebSearch(input)).toBe(f.draft);
+	expect(f.calls).toEqual([
+		"ongoing-event-identification",
+		"search",
+		"draft",
+		"ongoing-event-verification",
+	]);
+	f.calls.length = 0;
+	f.decision = choice("ordinary");
+	f.draft = "De nada";
+	await ask("Gracias, ya cené.", 31);
+	await ask("Cambiando de tema, ¿cómo estás?");
+	expect(f.contexts[1]?.activeEvent).toBeUndefined();
+	expect(f.contexts[2]?.activeEvent).toBe(query);
+	expect(f.calls).toEqual(["cache", "draft", "cache", "draft"]);
+	f.calls.length = 0;
+	f.decision = choice("same");
+	f.result = ended;
+	f.verdict = JSON.stringify({
+		status: "ended",
+		quote: ended,
+		supported: true,
+	});
+	f.draft = "Lo remontaron los Rojos, 4-3.";
+	expect(await ask("¿Y ahora, les dio tiempo de remontar?")).toBe(f.draft);
+	expect(f.contexts.at(-1)?.activeEvent).toBe(query);
+	expect(f.calls).toEqual(["search", "draft", "ongoing-event-verification"]);
+	f.decision = choice("ordinary");
+	await ask("¡Qué final!");
+	expect(f.contexts.at(-1)?.activeEvent).toBeUndefined();
+});
+
+test("the non-sliding deadline expires even after a successful refresh", async () => {
+	const old = process.env.ONGOING_EVENT_TIMEOUT_MINUTES;
+	try {
+		process.env.ONGOING_EVENT_TIMEOUT_MINUTES = "10";
+		const { f, ask } = fixture();
+		await ask("¿Por dónde va el juego de Azules y Rojos?");
+		f.advance(9);
+		f.decision = choice("same");
+		await ask("¿Los ves con chance todavía?");
+		expect(f.contexts.at(-1)?.activeEvent).toBe(query);
+		f.advance(1);
+		f.decision = choice("ordinary");
+		await ask("¿Estás ahí?");
+		expect(f.contexts.at(-1)?.activeEvent).toBeUndefined();
+	} finally {
+		if (old === undefined) delete process.env.ONGOING_EVENT_TIMEOUT_MINUTES;
+		else process.env.ONGOING_EVENT_TIMEOUT_MINUTES = old;
+	}
+});
+
+test("a non-sports clarification uses recent context and can chain silent lookups", async () => {
+	const { f, input } = fixture();
+	f.decision = choice("ordinary", 0.4);
+	f.action = JSON.stringify({
+		kind: "new",
+		query: "Ceremonia Premios del Río diciembre 2026 directo",
+	});
+	f.result = "Ceremonia en curso, entregando el premio de fotografía";
+	f.verdict = JSON.stringify({
+		status: "live",
+		quote: f.result,
+		supported: true,
+	});
+	f.draft = "Están entregando el de fotografía.";
+	let drafts = 0;
+	const reply = await generateWithWebSearch({
+		...input,
+		messages: [
+			{ role: "user", content: "Estoy viendo los Premios del Río." },
+			{ role: "user", content: "¿Ya anunciaron fotografía?" },
+		],
+		generate: async (system, history) => {
+			expect(system).toContain("ONGOING PUBLIC EVENT");
+			expect(history.at(-1)?.content).toContain(f.result);
+			return ++drafts === 1
+				? '[WEB_SEARCH]{"query":"Premios del Río galardonados"}[/WEB_SEARCH]'
+				: f.draft;
+		},
+	});
+	expect(reply).toBe(f.draft);
+	expect(f.contexts[0]?.conversation).toHaveLength(2);
+	expect(f.calls).toEqual([
+		"ongoing-event-identification",
+		"search",
+		"search",
+		"ongoing-event-verification",
+	]);
+});
+
+test("no search, classifier or silent mode for disabled search and scheduled delivery", async () => {
+	const { f, input } = fixture();
+	f.draft = "Hola";
+	await generateWithWebSearch({
+		...input,
+		web: { ...input.web, isEnabled: () => false },
+	});
+	await generateWithWebSearch({ ...input, delivery: "scheduled" });
+	expect(f.contexts).toHaveLength(0);
+	expect(f.calls).toEqual(["draft", "cache", "draft"]);
+});
+
+test("a vague or unsafe event never sends private data to a search engine", async () => {
+	for (const action of [
+		{ kind: "unclear" },
+		{ kind: "new", query: "person@example.com" },
+	]) {
+		const { f, input } = fixture();
+		f.action = JSON.stringify(action);
+		expect(await generateWithWebSearch(input)).toBe(
+			"¿A qué evento te refieres?",
+		);
+		expect(f.calls).toEqual(["ongoing-event-identification"]);
+	}
+});
+
+test("a bad verdict, unsupported opinion, stale or unquoted evidence cannot release a draft", async () => {
+	for (const verdict of [
+		"invalid",
+		JSON.stringify({ status: "unknown", quote: live, supported: true }),
+		JSON.stringify({ status: "live", quote: ended, supported: true }),
+		JSON.stringify({ status: "live", quote: live, supported: false }),
+	]) {
+		const { f, input } = fixture();
+		f.verdict = verdict;
+		f.draft = "¡Con ese 9-1 ya ganaron!";
+		expect(await generateWithWebSearch({ ...input, maxLookups: 1 })).toBe(
+			unavailable,
+		);
+		expect(f.calls).not.toContain("notice");
+	}
+});
+
+test("a failed refresh cannot confirm a user score or end an active event", async () => {
+	const { f, input, ask } = fixture();
+	await generateWithWebSearch(input);
+	f.decision = choice("same");
+	for (const result of [
+		"Unavailable",
+		JSON.stringify({ sources: [] }),
+		"Reused a recent search; no new request was made.\n" +
+			JSON.stringify({ sources: [{ url, text: live }] }),
+	]) {
+		f.calls.length = 0;
+		input.web.search = async () => result;
+		expect(await ask("¿Entonces ganaron 9-1?")).toBe(unavailable);
+		expect(f.calls).toEqual(["draft"]);
+		expect(f.contexts.at(-1)?.activeEvent).toBe(query);
+	}
+});
+
+test("live turns bypass seeded page and search caches, keep existing limits and do not cache scores", async () => {
+	const { f, input } = fixture();
+	let searches = 0;
+	let reads = 0;
+	const web = new WorldContextService({
+		directory: await mkdtemp(memoryPath("event-test-")),
+		enabled: () => true,
+		readEnabled: () => true,
+		dailyLimit: () => 3,
+		search: async (request) => {
+			expect(request).toEqual({ query, freshness: "pd" });
+			searches++;
+			return [{ url, title: "Marcador", text: f.result }];
+		},
+		read: async (url) => {
+			reads++;
+			return {
+				url,
+				content: f.result,
+				checkedAt: new Date().toISOString(),
+				method: "static page text",
+				limitation: "",
+			};
+		},
+	});
+	f.result = "old";
+	await web.search(30, { query, freshness: "pd" });
+	await web.read(30, url);
+	f.result = live;
+	const run = () =>
+		generateWithWebSearch({
+			...input,
+			web,
+			generate: async (_system, messages) => {
+				const evidence = messages.at(-1)?.content;
+				expect(evidence).not.toContain("old");
+				if (
+					searches === reads &&
+					searches <= 3 &&
+					evidence?.includes("Page reading results")
+				)
+					expect(evidence).toContain(live);
+				return f.draft;
+			},
+		});
+	expect(await run()).toBe(f.draft);
+	f.decision = choice("same");
+	expect(await run()).toBe(f.draft);
+	expect(await run()).toBe(unavailable);
+	expect(searches).toBe(3);
+	expect(reads).toBe(3);
+	expect(await web.context(30)).not.toContain(live);
+	expect(await web.read(30, url)).toContain("old");
+});

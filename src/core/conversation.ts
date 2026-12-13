@@ -47,6 +47,7 @@ import {
 } from "../image-context.ts";
 import { log } from "../logger.ts";
 import { reinforceRecalledFacts } from "../memory/index.ts";
+import { OngoingEvents } from "../ongoing-events.ts";
 import {
 	currentOperationSignal,
 	isTimeoutError,
@@ -106,6 +107,7 @@ export interface ConversationDependencies {
 	prepareImage: typeof prepareImageContext;
 	referencesRecentImage: typeof classifyRecentImageReference;
 	web: ConversationWebContext;
+	ongoingEvents?: OngoingEvents;
 	weather: ConversationWeatherContext;
 	commitments: typeof handleCommitmentRequest;
 	scheduled: (task: ScheduledTask) => Promise<ScheduledMessage | string>;
@@ -134,6 +136,7 @@ export const defaultConversationDependencies: ConversationDependencies = {
 	prepareImage: prepareImageContext,
 	referencesRecentImage: classifyRecentImageReference,
 	web: worldContext,
+	ongoingEvents: new OngoingEvents(),
 	weather: weatherService,
 	commitments: handleCommitmentRequest,
 	scheduled: generateScheduledDelivery,
@@ -450,6 +453,7 @@ export async function processConversation(
 			const renderedFactIds = new Set<string>();
 			const systemPrompt =
 				(await dependencies.assemble(promptCtx, renderedFactIds)) +
+				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If unavailable, say you cannot confirm it." +
 				(commitmentContext ||
 					"\nNo scheduling result is available for this turn. Do not promise to check an event or send something later.") +
 				(lastSelfie && messageId
@@ -490,6 +494,7 @@ export async function processConversation(
 					: dependencies.generate,
 				fallbackGenerate,
 				web: dependencies.web,
+				ongoingEvents: dependencies.ongoingEvents,
 				weather: dependencies.weather,
 				useCachedContext: capabilities.durableMemory && !skipHistoricalContext,
 				interceptFirstLookup:

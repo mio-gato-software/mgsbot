@@ -3,6 +3,7 @@ import type { generateResponse } from "./ai/core.ts";
 import { withUsageContext } from "./ai/provider-usage.ts";
 import { searchWithPreferences } from "./commitments/search.ts";
 import { log } from "./logger.ts";
+import { ONGOING_INSTRUCTIONS, type OngoingEvents } from "./ongoing-events.ts";
 import {
 	abortable,
 	CHAT_TIMEOUT_MS,
@@ -86,7 +87,7 @@ type Lookup =
 	| { tool: "WEB_READ"; request: z.infer<typeof readRequestSchema> }
 	| { tool: "WEATHER_LOOKUP"; request: z.infer<typeof weatherRequestSchema> };
 
-function parseLookup(text: string, scheduled = false): Lookup | undefined {
+function parseLookup(text: string, silent = false): Lookup | undefined {
 	if (text.length > MAX_CONTROL_CHARS) return;
 	const match = text
 		.trim()
@@ -94,10 +95,10 @@ function parseLookup(text: string, scheduled = false): Lookup | undefined {
 	if (!match) return;
 	try {
 		const value = JSON.parse(match[2] ?? "");
-		// Scheduled execution never sends lookup notices. Default only this presentation
+		// Silent execution never sends lookup notices. Default only this presentation
 		// field; all substantive tool parameters still pass the unchanged schemas.
 		if (
-			scheduled &&
+			silent &&
 			value &&
 			typeof value === "object" &&
 			!Array.isArray(value) &&
@@ -213,7 +214,7 @@ function finalAnswer(text: string): string {
 	return answer;
 }
 
-/** Provider-independent, bounded tool loop. No classifier call on ordinary turns.
+/** Provider-independent, bounded tool loop.
  * Timing dependencies allow deadline tests without real network calls or long waits.
  */
 export async function generateWithWebSearch(
@@ -224,6 +225,7 @@ export async function generateWithWebSearch(
 		generate: typeof generateResponse;
 		fallbackGenerate?: typeof generateResponse;
 		web: ConversationWebContext;
+		ongoingEvents?: OngoingEvents;
 		weather?: ConversationWeatherContext;
 		announce: (text: string) => Promise<void>;
 		/** Yield to another authorized workflow before announcing or executing a lookup. */
@@ -332,6 +334,17 @@ export async function generateWithWebSearch(
 			}
 		};
 		if (!hasLookups) return generateStep(input.systemPrompt, remaining);
+		const event =
+			canSearch && !input.delivery
+				? await input.ongoingEvents?.prepare(input.chatId, messages)
+				: undefined;
+		if (event && "reply" in event) return event.reply;
+		const silent = !!event || input.delivery === "scheduled";
+		const cacheMode = event ? "no-store" : "default";
+		const recordSource = (raw: string) => {
+			event?.addSource(raw);
+			return raw;
+		};
 		let reviews = 0;
 		let repairs = 0;
 		const finishReviewed = async (
@@ -340,6 +353,7 @@ export async function generateWithWebSearch(
 		): Promise<string> => {
 			let answer = finalAnswer(draft);
 			const review = input.reviewFinal;
+			if (event) return event.review(answer);
 			if (!review) return answer;
 			let missing = knownMissing;
 			if (missing === undefined)
@@ -392,7 +406,10 @@ export async function generateWithWebSearch(
 			isEnabled: () => canSearch,
 			context: (id) => input.web.context(id),
 			refreshHeadlines: () => input.web.refreshHeadlines(),
-			search: (id, request) => guarded(() => input.web.search(id, request)),
+			search: (id, request) =>
+				guarded(() => input.web.search(id, request, cacheMode)).then(
+					recordSource,
+				),
 			isReadEnabled: () => canRead,
 			read:
 				canRead && readPage
@@ -410,8 +427,9 @@ export async function generateWithWebSearch(
 											planningTime() / 2,
 										),
 									),
-									() => guarded(() => readPage(id, url)),
+									() => guarded(() => readPage(id, url, "lookup", cacheMode)),
 								)
+									.then(recordSource)
 									.then(pageEvidence)
 									.catch((error) => {
 										pages.delete(key);
@@ -423,7 +441,7 @@ export async function generateWithWebSearch(
 						}
 					: undefined,
 		};
-		if (input.useCachedContext !== false && (canSearch || canRead)) {
+		if (!event && input.useCachedContext !== false && (canSearch || canRead)) {
 			const context = await withDeadline(
 				"cached world context",
 				Math.max(1, Math.min(timing.stepTimeoutMs, planningTime())),
@@ -452,7 +470,7 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 				? "Web search is disabled; WEB_READ is available.\n"
 				: "") +
 			LOOKUP_INSTRUCTIONS +
-			deliveryInstructions;
+			(event ? ONGOING_INSTRUCTIONS : deliveryInstructions);
 
 		// A one-step chat can pay for a write it never reuses. Evaluate separately.
 		if (process.env.OPENAI_LOOKUP_PROMPT_CACHE === "true")
@@ -465,10 +483,13 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 			}
 			let output: string;
 			try {
-				output = await generateStep(
-					`${prompt}\nLookup batches remaining: ${maxLookups - lookups}.`,
-					planningTime,
-				);
+				output =
+					event && !lookups
+						? `[WEB_SEARCH]${JSON.stringify({ query: event.query, freshness: "pd" })}[/WEB_SEARCH]`
+						: await generateStep(
+								`${prompt}\nLookup batches remaining: ${maxLookups - lookups}.`,
+								planningTime,
+							);
 			} catch (error) {
 				currentOperationSignal()?.throwIfAborted();
 				log.error("[research] Lookup planning failed:", error);
@@ -485,6 +506,7 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 						"empty_response",
 						"Lookup generation returned no answer",
 					);
+				if (event) return finishReviewed(output);
 				if (input.reviewFinal && reviews < 2 && planningTime() > 1000) {
 					reviews++;
 					reviewed = true;
@@ -517,7 +539,7 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 				if (input.reviewFinal && !reviewed) return finishReviewed(output);
 				return lookups ? finalAnswer(output) : output;
 			}
-			const lookup = parseLookup(output, input.delivery === "scheduled");
+			const lookup = parseLookup(output, silent);
 			if (
 				!lookup ||
 				(lookup.tool === "WEB_SEARCH" && !canSearch) ||
@@ -556,15 +578,17 @@ PAGE READING is available. Open public URLs, including JavaScript-rendered text 
 			}
 			if (!announced) {
 				if (await input.interceptFirstLookup?.(control)) return "";
-				const notice =
-					lookup.request.notice.replace(/\[[^\]]*\]/g, "").trim() ||
-					"Déjame ver qué encuentro.";
-				await withDeadline("lookup notice", Math.max(1, planningTime()), () =>
-					input.announce(notice),
-				);
-				messages.push({ role: "assistant", content: notice });
+				if (!event) {
+					const notice =
+						lookup.request.notice.replace(/\[[^\]]*\]/g, "").trim() ||
+						"Déjame ver qué encuentro.";
+					await withDeadline("lookup notice", Math.max(1, planningTime()), () =>
+						input.announce(notice),
+					);
+					messages.push({ role: "assistant", content: notice });
+					evidenceChars += notice.length;
+				}
 				announced = true;
-				evidenceChars += notice.length;
 			}
 			if (planningTime() <= 0) {
 				stopReason =

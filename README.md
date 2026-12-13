@@ -40,11 +40,18 @@ You'll need a Telegram bot token from [@BotFather](https://t.me/BotFather), your
 | A PDF with “Summarize the main points” | The bot reads the document and summarizes it in the chat. |
 | “Remind me tomorrow at 9 am to return the library books.” | The bot saves a one-time reminder and sends it in the same chat. |
 | “Every Friday at 8 am, send me the weekend forecast for Madrid.” | The bot looks up the forecast at delivery time. Recurring tasks run for up to one calendar month and can be renewed in chat. |
+| “How are the Blues doing against the Reds?” followed by “Can they still pull it off?” | With Brave search enabled, the bot silently checks for a fresh update before each answer that depends on the game in progress. |
 | A public article link with “What does the author argue?” | The bot reads the linked page. Add `BRAVE_API_KEY` if you also want it to search for sources. |
 
 In a group, the bot can pick up a clear follow-up after a pause while the earlier exchange is still in its recent context. You can also reply to its message or tag it directly.
 
 Weather uses Open-Meteo and needs no extra key. YouTube analysis requires `GOOGLE_API_KEY`. Set `ENABLE_FOLLOW_UPS=true` or `ENABLE_CHECK_INS=true` to let the bot start conversations in your DMs. With Brave search and an allowed group, it can also post a weekly news item. [Configuration options](.env.sample) · [Agenda and research](docs/agenda-and-preferences.md) · [Weather](docs/weather.md)
+
+## Ongoing events
+
+Set `BRAVE_API_KEY` and leave `ENABLE_WEB_SEARCH` enabled. A model checks the recent exchange for public events in progress, including vote counts, launches and live ceremonies. The bot can ask which event you mean. When an answer or opinion depends on changing facts, it searches before replying, without posting a lookup notice. It skips cached searches and page snapshots and checks the draft against fresh sources. If the evidence is missing, conflicting or out of date, it says it couldn't verify the update. A search provider can lag behind a live broadcast.
+
+The bot keeps one confirmed event per chat in memory until a follow-up confirms the end, another live event replaces it, the process restarts or the time limit expires. `ONGOING_EVENT_TIMEOUT_MINUTES` defaults to 360 and accepts 1–1440. Follow-ups do not extend the deadline. The bot checks only during conversation and sends no automatic updates. Detection adds a classification step when search is enabled. Event identification and verification can add background model calls. Searches and page reads count against the [usual limits](docs/agenda-and-preferences.md).
 
 ## Profile, rules, and character image
 
