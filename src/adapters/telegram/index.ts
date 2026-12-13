@@ -4,6 +4,7 @@ import { legacyAccess } from "../../channel-settings.ts";
 import type { ChannelRuntime } from "../../contracts/channel.ts";
 import { configureAccess } from "../../core/access.ts";
 import { log } from "../../logger.ts";
+import { telegramBurstKey } from "./bursts.ts";
 import { telegramDelivery } from "./delivery.ts";
 import { registerHandlers } from "./handlers.ts";
 import {
@@ -37,7 +38,7 @@ export function telegramRuntime(): ChannelRuntime {
 					`Middleware error: ${errorSummary(err.error)}`,
 				);
 			});
-			return startBotRunner(bot, health);
+			return startBotRunner(bot, health, telegramBurstKey);
 		},
 	};
 }

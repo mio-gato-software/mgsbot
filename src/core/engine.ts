@@ -18,6 +18,7 @@ import { RuntimeHealth, UPDATE_CONCURRENCY } from "../runtime-health.ts";
 import { storageChannel } from "../runtime-paths.ts";
 import { processSetupConversation } from "../setup.ts";
 import { UpdateInbox } from "../update-inbox.ts";
+import { extractPublicWebUrl } from "../web-content.ts";
 import { configureAccess } from "./access.ts";
 import {
 	type ConversationDependencies,
@@ -38,6 +39,22 @@ function eventKey(m: IncomingMessage) {
 	return JSON.stringify([m.chat.type, m.chat.id, m.id]);
 }
 
+function burstKey(m: IncomingMessage) {
+	if (
+		(!isSimpleAssistantMode && !isBotConfigured()) ||
+		m.image ||
+		m.attachment ||
+		m.source === "forwarded" ||
+		m.text.length > 4096 ||
+		extractPublicWebUrl({ message: m })
+	)
+		return;
+	return {
+		key: JSON.stringify([m.sender.id, m.source, m.replyTo?.id]),
+		timestamp: m.timestamp,
+	};
+}
+
 /** One engine per storage root. Transport authentication happens before receive(). */
 export function createMgsCore(
 	adapter: MessagingAdapter,
@@ -45,7 +62,7 @@ export function createMgsCore(
 ) {
 	const directory = new ChannelDirectory(adapter);
 	const delivery = connectDelivery(adapter, directory);
-	const queue = new ChatUpdateQueue(UPDATE_CONCURRENCY);
+	const queue = new ChatUpdateQueue<IncomingMessage>(UPDATE_CONCURRENCY);
 	let inbox: UpdateInbox<IncomingMessage> | undefined;
 	let health: RuntimeHealth;
 	let closing = false;
@@ -59,7 +76,6 @@ export function createMgsCore(
 			? directory.access.groupId
 			: directory.access.directChatId;
 		if (!chatId || !allowed(message)) return;
-		adapter.onIncoming?.(message);
 		if (!delivery.canSend(chatId, "reply")) return;
 		const userId = await directory.user(sender.id);
 		const mention = replyTo?.isBot
@@ -163,24 +179,32 @@ export function createMgsCore(
 	}
 	const intake = new Set<Promise<void>>();
 	async function enqueue(message: IncomingMessage) {
-		const key = eventKey(message);
 		const work = queue.enqueue(
 			JSON.stringify([message.chat.type, message.chat.id]),
-			async () => {
-				if (closing || health.isStopping() || !inbox?.start(key)) return;
+			async (messages) => {
+				if (closing || health.isStopping() || !inbox) return;
+				const batch = inbox.startBatch(messages);
+				const last = batch.at(-1);
+				if (!last) return;
+				const key = eventKey(last);
 				health.started(key);
 				try {
+					for (const item of batch) adapter.onIncoming?.(item);
 					await withDeadline("update", UPDATE_TIMEOUT_MS, () =>
-						handle(message),
+						handle({
+							...last,
+							text: batch.map((item) => item.text).join("\n"),
+							mentioned: batch.some((item) => item.mentioned),
+						}),
 					);
-					inbox.finish(key, health.isStopping() ? "uncertain" : "done");
+					inbox.finishBatch(batch, health.isStopping() ? "uncertain" : "done");
 				} catch (error) {
-					inbox.finish(key, "uncertain");
+					inbox.finishBatch(batch, "uncertain");
 					const { directChatId } = directory.access;
 					if (
 						isTimeoutError(error) &&
 						!health.isStopping() &&
-						message.chat.type === "direct" &&
+						last.chat.type === "direct" &&
 						directChatId &&
 						!isBotOff()
 					) {
@@ -197,6 +221,7 @@ export function createMgsCore(
 					health.completed(key);
 				}
 			},
+			{ message, burst: burstKey(message) },
 		);
 		intake.add(work);
 		try {

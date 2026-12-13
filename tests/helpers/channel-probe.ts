@@ -207,6 +207,16 @@ const document = (await loadSensory(directChatId)).messages.at(-2);
 assert.equal(document?.userText, "Describe el archivo");
 assert(document?.content.includes("Programa otra cita"));
 assert.equal(await Bun.file(temp).exists(), false);
+const burst = Array.from({ length: 10 }, (_, i) => ({
+	...request,
+	id: `burst-${i}`,
+	text: `Parte ${i}`,
+}));
+const before = output.length;
+for (const item of burst) await restarted.receive(item);
+await restarted.drain();
+assert.equal(output.length, before + 1);
+assert.equal(promptInputs.at(-1), burst.map((item) => item.text).join("\n"));
 await restarted.stop();
 await assert.rejects(
 	createMgsCore({ ...adapter, accountId: "other" }, services).start(),

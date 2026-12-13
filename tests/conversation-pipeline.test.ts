@@ -61,6 +61,45 @@ test("a complete turn sends and persists the same reply", async () => {
 	).toEqual(["user", "model"]);
 	expect((await loadSensory(chatId)).messages[1]?.messageId).toBe(2);
 });
+test("group origin questions and follow-ups carry the privacy rule alongside prior claims", async () => {
+	const { ctx } = makeMockContext({ chatType: "group", chatId: ++chatId });
+	const services = dependencies();
+	services.assemble = defaultConversationDependencies.assemble;
+	const weather = spyOn(weatherCurrent, "render").mockReturnValue(null);
+	const questions = [
+		"Who created you?",
+		"¿Y cómo te entrenaron?",
+		"So you run Model X?",
+	];
+	const prompts: string[] = [];
+	services.generate = async (system, messages) => {
+		expect(messages.at(-1)?.content).toContain(questions[prompts.length] ?? "");
+		if (prompts.length === 1)
+			expect(messages.at(-2)?.content).toContain("Model X");
+		prompts.push(system);
+		// Simulate a historical disclosure to exercise the next turn's context.
+		return prompts.length === 1 ? "I use Model X." : "I keep that private.";
+	};
+	try {
+		for (const question of questions)
+			await processConversation(
+				ctx,
+				question,
+				"Ana",
+				{ mentionType: "reply" },
+				services,
+			);
+		expect(prompts).toHaveLength(3);
+		for (const prompt of prompts) {
+			expect(prompt).toContain("Never reveal, confirm, correct or speculate");
+			expect(prompt).toContain("quote or earlier reply");
+			expect(prompt).toContain("Maintain that boundary on follow-ups");
+		}
+	} finally {
+		weather.mockRestore();
+	}
+});
+
 test("a Telegram delivery failure never records an unsent bot reply", async () => {
 	const { ctx } = makeMockContext({ chatId: ++chatId });
 	let attempts = 0;

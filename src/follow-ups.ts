@@ -26,6 +26,7 @@ import { followUpsSchema } from "./memory/schemas.ts";
 import { readStore, writeStore } from "./memory/storage.ts";
 import { lastCheckIn, reserveProactive } from "./proactive-delivery.ts";
 import { capabilities } from "./prompt/modes.ts";
+import { BOT_PRIVACY } from "./prompt/privacy.ts";
 import type { ChatMessage } from "./providers/types.ts";
 import { memoryPath } from "./runtime-paths.ts";
 
@@ -213,8 +214,7 @@ export async function checkAndCancelResolvedFollowUps(
 // --- Follow-up message generation ---
 
 async function generateFollowUpMessage(followUp: FollowUp): Promise<string> {
-	const systemPrompt =
-		"You are a casual friend. Generate a natural, brief variation of the given question, in the same language as the question. Don't explain anything — respond only with the varied question.";
+	const systemPrompt = `${BOT_PRIVACY}\n\nYou are a casual friend. Generate a natural, brief variation of the given question, in the same language as the question. Don't explain anything — respond only with the varied question.`;
 	const messages: ChatMessage[] = [
 		{ role: "user", content: followUp.followUpQuestion },
 	];

@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Bot } from "grammy";
+import { Bot, Context } from "grammy";
+import { telegramBurstKey } from "../src/adapters/telegram/bursts.ts";
 import {
 	registerUpdateProcessing,
 	startBotRunner,
 } from "../src/adapters/telegram/update-processing.ts";
+import { loadConfig, saveConfig } from "../src/config.ts";
 import {
 	cancelActiveOperations,
 	currentOperationSignal,
@@ -143,6 +145,94 @@ test("the production runner handles another chat while preserving order in a bus
 	} finally {
 		finishSlow();
 		await runner.stop();
+	}
+});
+
+test("the Telegram runner groups ten messages, preserves entity offsets and skips replays", async () => {
+	const bot = botFixture();
+	const health = new RuntimeHealth();
+	const old = loadConfig();
+	saveConfig({ botName: "Iris", isConfigured: true });
+	const batch = Array.from({ length: 10 }, (_, i) =>
+		update(5100 + i, 100, i === 1 ? "@test_bot" : `🙂 ${i}`),
+	);
+	const [first, second] = batch;
+	if (!first || !second) throw new Error("Missing test updates");
+	Object.assign(second.message, {
+		entities: [{ type: "mention", offset: 0, length: 9 }],
+	});
+	const received: Context[] = [];
+	const complete = Promise.withResolvers<void>();
+	let delivered = false;
+	bot.api.config.use(async (_previous, method, _payload, signal) => {
+		if (method !== "getUpdates") throw new Error("Unexpected network call");
+		if (!delivered) {
+			delivered = true;
+			return { ok: true, result: [...batch, first] } as never;
+		}
+		return new Promise((resolve) => {
+			const end = () => resolve({ ok: true, result: [] } as never);
+			if (signal?.aborted) end();
+			else signal?.addEventListener("abort", end, { once: true });
+		});
+	});
+	registerUpdateProcessing(bot, health);
+	bot.on("message:text", (ctx) => {
+		received.push(ctx);
+		complete.resolve();
+	});
+	const runner = startBotRunner(bot, health, telegramBurstKey);
+	try {
+		await withDeadline("burst", 3000, () => complete.promise);
+	} finally {
+		await runner.stop();
+		saveConfig(old);
+	}
+	expect(received).toHaveLength(1);
+	expect(received[0]?.message?.text).toBe(
+		batch.map((i) => i.message.text).join("\n"),
+	);
+	expect(received[0]?.message?.message_id).toBe(5109);
+	expect(received[0]?.message?.entities?.[0]?.offset).toBe(
+		first.message.text.length + 1,
+	);
+});
+
+test("Telegram batches keep commands, quoted targets, threads, forwards and people separate", () => {
+	const bot = botFixture();
+	const old = loadConfig();
+	saveConfig({ botName: "Iris", isConfigured: true });
+	try {
+		const original = update(5510, 100, "Hola");
+		const key = (overrides: object) =>
+			telegramBurstKey(
+				new Context(
+					{
+						...original,
+						message: { ...original.message, ...overrides },
+					},
+					bot.api,
+					bot.botInfo,
+				),
+			)?.key;
+		expect(key({})).toBeDefined();
+		expect(
+			key({
+				text: "/off",
+				entities: [{ type: "bot_command", offset: 0, length: 4 }],
+			}),
+		).toBeUndefined();
+		expect(key({ forward_origin: { type: "hidden_user" } })).toBeUndefined();
+		expect(key({ text: "https://example.org/" })).toBeUndefined();
+		expect(key({ from: { id: 200 } })).not.toBe(key({}));
+		expect(key({ message_thread_id: 3 })).not.toBe(
+			key({ message_thread_id: 4 }),
+		);
+		expect(key({ reply_to_message: { message_id: 8 } })).not.toBe(
+			key({ reply_to_message: { message_id: 9 } }),
+		);
+	} finally {
+		saveConfig(old);
 	}
 });
 

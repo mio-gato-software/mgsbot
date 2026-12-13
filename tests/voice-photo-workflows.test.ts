@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { type Bot, type Context, HttpError } from "grammy";
+import type { Update } from "grammy/types";
+import {
+	combineTelegramUpdates,
+	telegramBurstKey,
+} from "../src/adapters/telegram/bursts.ts";
 import * as conversation from "../src/adapters/telegram/conversation.ts";
 import { handlePhoto } from "../src/adapters/telegram/photo.ts";
 import { registerVoiceHandlers } from "../src/adapters/telegram/voice.ts";
@@ -175,6 +180,75 @@ test("DM voice downloads, transcribes, replies and saves the exchange", async ()
 		["model", "Received"],
 	]);
 });
+test.each(["voice", "audio"] as const)(
+	"ten %s clips generate a single reply with the usable transcripts in order",
+	async (kind) => {
+		const batch: Update[] = [];
+		const chatId = ++nextChat;
+		const parts: string[] = [];
+		for (let i = 0; i < 10; ++i) {
+			const { ctx } = context({
+				chatId,
+				messageId: i + 1,
+				[kind]: { file_id: `file-${i}`, duration: 5 },
+			});
+			expect(telegramBurstKey(ctx)).toBeDefined();
+			batch.push({ update_id: i + 1, message: ctx.message });
+			if (i === 4) transcribe.mockRejectedValueOnce(new Error("unavailable"));
+			else {
+				parts.push(`part ${i}`);
+				transcribe.mockResolvedValueOnce(`part ${i}`);
+			}
+		}
+		const update = combineTelegramUpdates(batch);
+		const { ctx, spies } = context({ chatId });
+		Object.assign(ctx, { update, message: update.message });
+		await voiceHandler(kind)(ctx);
+		expect(downloads).toBe(10);
+		expect(generate).toHaveBeenCalledTimes(1);
+		expect(spies.replies.map((r) => r.text)).toEqual(["Received"]);
+		const history = await messages(ctx);
+		expect(history).toHaveLength(2);
+		expect(history[0]?.content).toBe(`[Audio from Ana]: ${parts.join("\n")}`);
+		expect(history[0]?.userText).toBe(
+			kind === "voice" ? parts.join("\n") : undefined,
+		);
+	},
+);
+
+test("a DM alternating text and voice keeps all parts in order under voice authorization", async () => {
+	const chatId = ++nextChat;
+	const parts = [
+		context({ chatId, messageId: 1, text: "Primero" }),
+		context({ chatId, messageId: 2, voice: { file_id: "clip", duration: 4 } }),
+		context({ chatId, messageId: 3, text: "Al final" }),
+	];
+	const keys = parts.map(({ ctx }) => telegramBurstKey(ctx)?.key);
+	expect(keys[0]).toBeDefined();
+	expect(new Set(keys).size).toBe(1);
+	const update = combineTelegramUpdates(
+		parts.map(({ ctx }, i) => ({ update_id: i + 1, message: ctx.message })),
+	);
+	expect(update.message?.message_id).toBe(3);
+	expect(update.message?.voice).toBeDefined();
+	const { ctx, spies } = context({ chatId });
+	Object.assign(ctx, { update, message: update.message });
+	transcribe.mockResolvedValueOnce("En medio");
+	const commitments = mock(async () => "");
+	conversation.defaultConversationDependencies.commitments = commitments;
+	await voiceHandler()(ctx);
+	expect(downloads).toBe(1);
+	expect(spies.replies).toHaveLength(1);
+	expect(commitments).toHaveBeenCalledWith(
+		expect.objectContaining({
+			voice: true,
+			text: "Primero\nEn medio\nAl final",
+		}),
+		undefined,
+		expect.anything(),
+	);
+});
+
 test("direct group voice replies retain the referenced bot message", async () => {
 	const { ctx, spies } = context({
 		chatType: "supergroup",

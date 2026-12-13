@@ -15,6 +15,7 @@ import {
 	type RuntimeHealth,
 	UPDATE_CONCURRENCY,
 } from "../../runtime-health.ts";
+import { combineTelegramUpdates, type telegramBurstKey } from "./bursts.ts";
 import { UpdateInbox } from "./inbox.ts";
 import { detectMentionType } from "./routing.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
@@ -86,10 +87,17 @@ export function registerUpdateProcessing(
 	});
 }
 
-export function startBotRunner(bot: Bot<Context>, health: RuntimeHealth) {
+export function startBotRunner(
+	bot: Bot<Context>,
+	health: RuntimeHealth,
+	burstKey?: typeof telegramBurstKey,
+) {
 	const intake = new Set<Promise<void>>();
-	const queue = new ChatUpdateQueue(UPDATE_CONCURRENCY, 100, async (error) =>
-		bot.errorHandler(error as Parameters<typeof bot.errorHandler>[0]),
+	const queue = new ChatUpdateQueue<Update>(
+		UPDATE_CONCURRENCY,
+		100,
+		async (error) =>
+			bot.errorHandler(error as Parameters<typeof bot.errorHandler>[0]),
 	);
 	let inbox: UpdateInbox | undefined;
 	const allowed = (update: Update) => {
@@ -100,26 +108,27 @@ export function startBotRunner(bot: Bot<Context>, health: RuntimeHealth) {
 					ctx.chat.id === Number(process.env.ALLOWED_GROUP_ID);
 	};
 	async function handleUpdate(update: Update) {
-		const chat = new Context(update, bot.api, bot.botInfo).chat;
+		const ctx = new Context(update, bot.api, bot.botInfo);
+		const chat = ctx.chat;
 		const persisted = allowed(update);
 		const accepted = queue.enqueue(
 			chat ? String(chat.id) : `update:${update.update_id}`,
-			async () => {
+			async (updates) => {
 				if (health.isStopping()) return;
 				if (!persisted) return bot.handleUpdate(update);
 				const store = inbox;
-				if (!store?.start(update.update_id)) return;
+				if (!store) return;
+				const batch = store.startBatch(updates);
+				if (!batch.length) return;
 				try {
-					await bot.handleUpdate(update);
-					store.finish(
-						update.update_id,
-						health.isStopping() ? "uncertain" : "done",
-					);
+					await bot.handleUpdate(combineTelegramUpdates(batch));
+					store.finishBatch(batch, health.isStopping() ? "uncertain" : "done");
 				} catch (error) {
-					store.finish(update.update_id, "uncertain");
+					store.finishBatch(batch, "uncertain");
 					throw error;
 				}
 			},
+			{ message: update, burst: persisted ? burstKey?.(ctx) : undefined },
 		);
 		intake.add(accepted);
 		try {

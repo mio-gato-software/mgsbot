@@ -1,8 +1,28 @@
 import { log } from "./logger.ts";
 
+const QUIET_MS = 1800;
+// Telegram reports event times in whole seconds. Check these as well as
+// arrival times so a backlog after a restart cannot join unrelated turns.
+const MAX_EVENT_GAP_MS = Math.ceil(QUIET_MS / 1000) * 1000;
+const MAX_WAIT_MS = 10_000;
+const MAX_MESSAGES = 10;
+
+export interface BurstKey {
+	key: string;
+	timestamp: number;
+}
+
+interface Job<T> {
+	work: (messages: T[]) => Promise<void>;
+	messages: T[];
+	burst?: BurstKey;
+	startedAt: number;
+	timer?: ReturnType<typeof setTimeout>;
+}
+
 /** Waiting turns do not occupy execution slots; each chat keeps its own FIFO. */
-export class ChatUpdateQueue {
-	private readonly chats = new Map<string, Array<() => Promise<void>>>();
+export class ChatUpdateQueue<T = never> {
+	private readonly chats = new Map<string, Job<T>[]>();
 	private readonly activeChats = new Set<string>();
 	private readonly capacityWaiters = new Set<() => void>();
 	private readonly drainWaiters = new Set<() => void>();
@@ -30,18 +50,69 @@ export class ChatUpdateQueue {
 		return this.pending;
 	}
 
-	async enqueue(chat: string, work: () => Promise<void>): Promise<void> {
+	async enqueue(
+		chat: string,
+		work: (messages: T[]) => Promise<void>,
+		entry?: { message: T; burst?: BurstKey },
+	): Promise<void> {
 		while (this.pending >= this.maxPending) {
 			await new Promise<void>((resolve) => this.capacityWaiters.add(resolve));
 		}
 		this.pending++;
 		const queue = this.chats.get(chat) ?? [];
-		queue.push(work);
+		const now = Date.now();
+		const tail = queue.at(-1);
+		const burst = entry?.burst;
+		// Only adjacent pending messages can share a turn. A different event
+		// releases the previous turn immediately, including before commands.
+		const collecting = tail?.timer;
+		if (tail?.timer) {
+			clearTimeout(tail.timer);
+			tail.timer = undefined;
+		}
+		let job: Job<T>;
+		if (
+			burst &&
+			collecting &&
+			tail?.burst &&
+			tail.burst.key === burst.key &&
+			Math.abs(burst.timestamp - tail.burst.timestamp) <= MAX_EVENT_GAP_MS &&
+			now - tail.startedAt < MAX_WAIT_MS &&
+			tail.messages.length < MAX_MESSAGES
+		) {
+			job = tail;
+		} else {
+			job = { work, messages: [], startedAt: now };
+			queue.push(job);
+		}
+		if (entry) job.messages.push(entry.message);
+		job.burst = burst;
+		if (
+			burst &&
+			job.messages.length < MAX_MESSAGES &&
+			this.pending < this.maxPending
+		) {
+			job.timer = setTimeout(
+				() => {
+					job.timer = undefined;
+					this.pump();
+				},
+				Math.min(QUIET_MS, MAX_WAIT_MS - (now - job.startedAt)),
+			);
+		}
 		this.chats.set(chat, queue);
 		this.pump();
 	}
 
 	async drain(): Promise<void> {
+		for (const queue of this.chats.values()) {
+			const tail = queue.at(-1);
+			if (tail?.timer) {
+				clearTimeout(tail.timer);
+				tail.timer = undefined;
+			}
+		}
+		this.pump();
 		while (this.pending)
 			await new Promise<void>((resolve) => this.drainWaiters.add(resolve));
 	}
@@ -50,19 +121,21 @@ export class ChatUpdateQueue {
 		for (const [chat, queue] of this.chats) {
 			if (this.activeChats.size >= this.concurrency) return;
 			if (this.activeChats.has(chat)) continue;
-			const work = queue.shift();
-			if (!work) {
+			if (queue[0]?.timer) continue;
+			const job = queue.shift();
+			if (!job) {
 				this.chats.delete(chat);
 				continue;
 			}
+			const count = job.messages.length || 1;
 			this.activeChats.add(chat);
 			void Promise.resolve()
-				.then(work)
+				.then(() => job.work(job.messages))
 				.catch(this.onError)
 				.catch((error) => log.error("[updates] Error handler failed:", error))
 				.finally(() => {
 					this.activeChats.delete(chat);
-					this.pending--;
+					this.pending -= count;
 					// Rotate a busy chat behind other ready chats.
 					this.chats.delete(chat);
 					if (queue.length) this.chats.set(chat, queue);

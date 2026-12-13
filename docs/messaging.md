@@ -2,6 +2,12 @@
 
 One Bun process runs one client account. The client authenticates events and delivers replies. The shared engine handles conversation, memory, model selection, lookup, response planning and scheduling. Changing `CHAT_PROVIDER` changes the AI provider independently of the messaging client.
 
+## Rapid messages
+
+The queue collects up to ten consecutive messages from one sender in the same chat, thread and reply target. A turn closes after 1.8 seconds of quiet, after ten seconds total or when a different event arrives. The bot sees the messages in order and can give one response to the whole turn. Events already in progress stay separate. An explicit queue drain flushes pending messages immediately.
+
+Telegram groups ordinary text, voice notes and addressed audio files. Uncaptioned voice notes can share a turn with text in DMs and replies to the same bot message. Mixed turns follow the stricter voice rules for dictated addresses. Audio files remain reference material. Commands, forwarded messages, web links, other attachments and setup stay separate. Each original event keeps its own replay receipt.
+
 ## Run a client
 
 Install dependencies with `bun install --frozen-lockfile` and configure `OPENAI_API_KEY` or `GOOGLE_API_KEY`. Choose a client with `--channel` or set `MESSAGING_CHANNEL` in the environment. The flag wins. Telegram remains the default.

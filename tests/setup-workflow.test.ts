@@ -69,6 +69,9 @@ for (const lang of ["es", "en"] as const) {
 			`Ready!\n\`\`\`json\n${JSON.stringify(raw)}\n\`\`\``,
 		);
 		await processSetupConversation(ctx, "My profile", "Ana");
+		expect(generate.mock.calls[0]?.[0]).toContain(
+			"creators, operators, provider, model",
+		);
 		expect(loadConfig()).toMatchObject({
 			isConfigured: true,
 			botName: "Mia",

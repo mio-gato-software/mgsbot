@@ -16,6 +16,7 @@ import {
 } from "./memory/index.ts";
 import { drainPromotionSpool } from "./memory/promotion.ts";
 import { buildMessages } from "./prompt/history.ts";
+import { BOT_IDENTITY_GUIDANCE } from "./prompt/privacy.ts";
 
 import type { ConversationMessage } from "./types.ts";
 
@@ -68,7 +69,8 @@ Instructions:
 - IMPORTANT: The "gender" field in the JSON can ONLY be "male" or "female". No other value is valid.`;
 
 function getSetupPrompt(lang: BotLanguage): string {
-	return lang === "en" ? SETUP_SYSTEM_PROMPT_EN : SETUP_SYSTEM_PROMPT_ES;
+	const setup = lang === "en" ? SETUP_SYSTEM_PROMPT_EN : SETUP_SYSTEM_PROMPT_ES;
+	return `${BOT_IDENTITY_GUIDANCE}\n\n${setup}`;
 }
 
 const VALID_GENDERS: Record<BotLanguage, string[]> = {

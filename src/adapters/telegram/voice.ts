@@ -1,13 +1,17 @@
 // Voice and audio message handlers, including the group router for
 // transcribed voice notes.
-import type { Bot, Context } from "grammy";
+import { type Bot, Context } from "grammy";
 import { isBotOff, isSleepingHour } from "../../bot-state.ts";
 import { withChatAction } from "../../chat-actions.ts";
 import { loadConfig } from "../../config.ts";
 import { log } from "../../logger.ts";
-import { isTimeoutError } from "../../operation-deadline.ts";
+import {
+	currentOperationSignal,
+	isTimeoutError,
+} from "../../operation-deadline.ts";
 import { capabilities } from "../../prompt/modes.ts";
 import { safeMediaExtension } from "../../utils.ts";
+import { telegramAudioParts } from "./bursts.ts";
 import {
 	getUserDisplayName,
 	isGroupChat,
@@ -31,6 +35,44 @@ import {
 import { audioFailureReply } from "./telegram-delivery.ts";
 
 const showTranscription = process.env.SHOW_TRANSCRIPTION === "true";
+
+function transcribeFile(ctx: Context, botToken: string) {
+	if (ctx.message?.voice)
+		return downloadAndTranscribe(ctx, botToken, "audio/ogg", "ogg", "voice");
+	const mime = ctx.message?.audio?.mime_type ?? "audio/mp3";
+	return downloadAndTranscribe(
+		ctx,
+		botToken,
+		mime,
+		safeMediaExtension(mime.split("/")[1], "mp3"),
+		"audio",
+	);
+}
+
+async function transcribeTurn(ctx: Context, botToken: string) {
+	const batch = telegramAudioParts(ctx);
+	if (!batch) return transcribeFile(ctx, botToken);
+	const transcripts: string[] = [];
+	for (const update of batch) {
+		currentOperationSignal()?.throwIfAborted();
+		if (update.message?.text) {
+			transcripts.push(update.message.text);
+			continue;
+		}
+		try {
+			const text = await transcribeFile(
+				new Context(update, ctx.api, ctx.me),
+				botToken,
+			);
+			if (isUsableTranscription(text)) transcripts.push(text);
+		} catch {
+			currentOperationSignal()?.throwIfAborted();
+			log.warn("[audio] Could not transcribe one file in a burst");
+		}
+	}
+	if (!transcripts.length) throw new Error("No usable audio in burst");
+	return transcripts.join("\n");
+}
 
 function withMediaCaption(ctx: Context, content: string): string {
 	const caption = ctx.message?.caption;
@@ -127,8 +169,7 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 		try {
 			// Receipt feedback while downloading + transcribing — but only when
 			// the bot was addressed; passive group listening must stay invisible.
-			const transcribe = () =>
-				downloadAndTranscribe(ctx, botToken, "audio/ogg", "ogg", "voice");
+			const transcribe = () => transcribeTurn(ctx, botToken);
 			transcription = addressed
 				? await withChatAction(ctx, "typing", transcribe)
 				: await transcribe();
@@ -175,15 +216,8 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 		}
 		let transcription: string;
 		try {
-			const ext = safeMediaExtension(
-				ctx.message.audio.mime_type?.split("/")[1],
-				"mp3",
-			);
-			const mimeType = ctx.message.audio.mime_type ?? "audio/mp3";
-			// This path always leads to a reply — show receipt feedback while
-			// downloading + transcribing.
 			transcription = await withChatAction(ctx, "typing", () =>
-				downloadAndTranscribe(ctx, botToken, mimeType, ext, "audio"),
+				transcribeTurn(ctx, botToken),
 			);
 			if (showTranscription) {
 				await ctx

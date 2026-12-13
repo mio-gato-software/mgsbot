@@ -1,6 +1,7 @@
 import { recordMemoryUsage } from "../memory/usage-metrics.ts";
 import { getSuppressedIds } from "./modes.ts";
 import { PIPELINE } from "./pipeline.ts";
+import { BOT_IDENTITY_GUIDANCE } from "./privacy.ts";
 import type { PromptContext } from "./types.ts";
 
 // Character ceilings are deterministic across chat providers; actual model tokens
@@ -32,7 +33,8 @@ export async function assembleSystemPrompt(
 	ctx: PromptContext,
 	renderedFactIds?: Set<string>,
 ): Promise<string> {
-	if (ctx.mode.simpleAssistant) return SIMPLE_ASSISTANT_PROMPT;
+	if (ctx.mode.simpleAssistant)
+		return `${SIMPLE_ASSISTANT_PROMPT}\n\n${BOT_IDENTITY_GUIDANCE}`;
 
 	const suppressed = getSuppressedIds(ctx);
 	const parts: string[] = [];
@@ -63,5 +65,6 @@ export async function assembleSystemPrompt(
 		}
 	}
 	await recordMemoryUsage({ operation: "prompt", status: "ok", memoryChars });
+	parts.push(`## Bot privacy\n${BOT_IDENTITY_GUIDANCE}`);
 	return parts.join("\n\n");
 }

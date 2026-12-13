@@ -81,6 +81,19 @@ export class UpdateInbox<Update> {
 			}
 		})();
 	}
+	// Claim the entire turn atomically, excluding replayed transport events.
+	startBatch(updates: Update[]): Update[] {
+		return this.db.transaction(() =>
+			updates.filter((update) => this.start(this.key(update))),
+		)();
+	}
+
+	finishBatch(updates: Update[], status: "done" | "uncertain") {
+		this.db.transaction(() => {
+			for (const update of updates) this.finish(this.key(update), status);
+		})();
+	}
+
 	start(id: Key) {
 		return (
 			this.db
