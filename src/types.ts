@@ -47,6 +47,7 @@ export interface DeliveredSelfie {
 }
 
 export interface SensoryBuffer {
+	lastImageReactionAt?: number;
 	lastSelfie?: DeliveredSelfie;
 	schemaVersion?: number; // absent in legacy files; stamped on save
 	chatId: number;

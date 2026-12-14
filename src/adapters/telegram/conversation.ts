@@ -30,7 +30,11 @@ export function telegramTurn(
 		human: !!ctx.from && !ctx.from.is_bot && !ctx.message?.sender_chat,
 		turn: normalizeTurn(ctx, content, name, transcript),
 		timestamp: ctx.message?.date ? ctx.message.date * 1000 : undefined,
-		hasAttachment: !!(ctx.message?.document || ctx.message?.photo),
+		hasAttachment: !!(
+			ctx.message?.animation ||
+			ctx.message?.document ||
+			ctx.message?.photo
+		),
 		incomingImage: getMessageImage(ctx),
 		botReplyImage: getRepliedBotImage(ctx),
 		delivery: telegramDelivery(ctx.api, ctx),

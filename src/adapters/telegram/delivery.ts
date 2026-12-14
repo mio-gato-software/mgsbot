@@ -25,6 +25,7 @@ export function telegramDelivery(api: Api, ctx?: Context): MessagingPort {
 			proactive: true,
 			reactions: true,
 			quotedReplies: true,
+			animations: true,
 			images: true,
 			voiceMessages: true,
 			typingIndicator: true,
@@ -68,6 +69,13 @@ export function telegramDelivery(api: Api, ctx?: Context): MessagingPort {
 						? await reply.reply(message.text, params)
 						: await api.sendMessage(chatId, message.text, params);
 					return { messageId: result?.message_id };
+				}
+				if (message.kind === "animation") {
+					const gif = new InputFile(message.gif, "reaction.gif");
+					const result = reply
+						? await reply.replyWithAnimation(gif, quote)
+						: await api.sendAnimation(chatId, gif, quote);
+					return { messageId: result.message_id, sentAt: result.date * 1000 };
 				}
 				if (message.kind === "voice") {
 					const audio = new InputFile(message.path);

@@ -114,3 +114,43 @@ export class OpenAIImageProvider implements ImageProvider {
 		return bufferFromImageResponse(response);
 	}
 }
+
+/** Native animated output is available only on the direct OpenAI image path. */
+export async function generateOpenAIImageReaction(
+	format: "image" | "gif",
+	scene: string,
+	style: string,
+	referencePath?: string,
+): Promise<Buffer> {
+	if (format === "image") {
+		return new OpenAIImageProvider().generateImage(
+			`Create one expressive reaction image. Style: ${style}\nScene: ${scene}`,
+			referencePath,
+			{ allowText: true },
+		);
+	}
+	const params = {
+		model: resolveOpenAIImageModel(),
+		prompt: `Create a short, seamless animated reaction loop. Return to the starting pose. Keep the camera and identity stable. ${referencePath ? "Use the character in the reference as the subject." : ""}
+Visual and comedic style: ${style}
+Action: ${scene}`,
+		size: "512x512",
+		quality: resolveOpenAIImageQuality() as "high",
+		output_format: "gif",
+		frame_count: 9,
+		frame_duration_ms: 200,
+	} as const;
+	const client = getOpenAIClient();
+	const options = { timeout: 300_000 };
+	const response = referencePath
+		? await client.images.edit(
+				{ ...params, image: await readImageReference(referencePath) },
+				options,
+			)
+		: await client.images.generate(params, options);
+	const bytes = await bufferFromImageResponse(response);
+	const signature = bytes.toString("ascii", 0, 6);
+	if (signature !== "GIF89a" && signature !== "GIF87a")
+		throw new Error("Expected GIF output from OpenAI");
+	return bytes;
+}

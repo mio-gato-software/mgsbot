@@ -79,10 +79,10 @@ function mediaDownloadErrorDetails(error: unknown): string {
 		.join(" / ");
 }
 
-async function downloadTelegramMedia(
+export async function downloadTelegramMedia(
 	getFile: () => ReturnType<Context["getFile"]>,
 	botToken: string,
-	kind: "audio" | "image" | "PDF" | "text",
+	kind: "audio" | "image" | "PDF" | "text" | "animation",
 ): Promise<{ remotePath: string; buffer: Buffer }> {
 	const maxBytes =
 		kind === "text" ? MAX_TEXT_ATTACHMENT_BYTES : MAX_TELEGRAM_MEDIA_BYTES;

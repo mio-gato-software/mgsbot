@@ -39,7 +39,19 @@ function imageFromMessage(
 		: undefined;
 }
 
+export function getMessageAnimation(ctx: Context) {
+	const message = ctx.message;
+	if (message?.animation) return message.animation;
+	const file = message?.document;
+	if (
+		file?.mime_type?.toLowerCase() === "image/gif" ||
+		file?.file_name?.toLowerCase().endsWith(".gif")
+	)
+		return file;
+}
+
 export function getMessageImage(ctx: Context): ImageReference | undefined {
+	if (getMessageAnimation(ctx)) return;
 	const current = imageFromMessage(ctx.message);
 	if (current) return current;
 	const reply = ctx.message?.reply_to_message;
@@ -48,6 +60,7 @@ export function getMessageImage(ctx: Context): ImageReference | undefined {
 }
 
 export function getRepliedBotImage(ctx: Context): ImageReference | undefined {
+	if (getMessageAnimation(ctx)) return;
 	const reply = ctx.message?.reply_to_message;
 	return reply?.from && reply.from.id === ctx.me?.id
 		? imageFromMessage(reply)

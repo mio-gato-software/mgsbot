@@ -45,6 +45,7 @@ export const sensorySchema = z
 		lastUserMessageAt: timestamp.optional(),
 		messageCountSincePromotion: z.number().int().nonnegative(),
 		allowPhotoRequest: z.boolean().optional(),
+		lastImageReactionAt: timestamp.optional(),
 		lastSelfie: z
 			.object({
 				fileId: z.string().min(1),

@@ -1,5 +1,6 @@
 import { unlink } from "node:fs/promises";
 import { getBaseImagePath } from "./appearance.ts";
+import type { ImageReactionRule } from "./bot-rules.ts";
 import type { ChatActionHandle } from "./chat-actions.ts";
 import { getBotName, loadConfig } from "./config.ts";
 import {
@@ -10,6 +11,8 @@ import {
 } from "./contracts/messaging.ts";
 import { cleanupFile, downloadImage } from "./core/media.ts";
 import { editImage, generateImage } from "./image/index.ts";
+import type { generateOpenAIImageReaction } from "./image/openai.ts";
+import { sendImageReaction } from "./image-reactions.ts";
 import { getWeekStart } from "./image-scheduler.ts";
 import { log } from "./logger.ts";
 import { loadSensory, saveSensory, withChatLock } from "./memory/index.ts";
@@ -41,6 +44,7 @@ export {
 export interface SendResponseOptions {
 	ctx: TurnContext;
 	responseText: string;
+	reactionRule?: ImageReactionRule;
 	lastSelfie?: DeliveredSelfie;
 	requestText?: string;
 	uncertainOverlap?: boolean;
@@ -65,6 +69,7 @@ export interface SendResponseResult {
 }
 
 export interface ResponseDependencies {
+	generateImageReaction?: typeof generateOpenAIImageReaction;
 	generateImage: typeof generateImage;
 	editImage: typeof editImage;
 	downloadImage: typeof downloadImage;
@@ -212,6 +217,21 @@ export async function sendResponse(
 			preparedPhotoId: photo.messageId,
 			messageId: photo.messageId,
 		};
+	}
+	if (plan.imageReaction && options.reactionRule) {
+		const receipt = await sendImageReaction(
+			ctx,
+			options.reactionRule,
+			plan.imageReaction,
+			dependencies.generateImageReaction,
+		);
+		if (receipt)
+			return {
+				sent: true,
+				cleanedText: `[Sent visual reaction (${options.reactionRule.format}): ${plan.imageReaction.scene}]`,
+				bufferDirty: true,
+				messageId: receipt.messageId,
+			};
 	}
 	if (plan.reaction && caps.reactions && delivery.react && turn.messageId) {
 		try {

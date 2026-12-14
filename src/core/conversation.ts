@@ -21,7 +21,7 @@ import {
 } from "../ai/platform.ts";
 import { describeImage } from "../ai/vision.ts";
 import { alertOwner, errorSummary } from "../alerts.ts";
-import { loadBotRules } from "../bot-rules.ts";
+import { type ImageReactionRule, loadBotRules } from "../bot-rules.ts";
 import {
 	type CharacterPreferenceTurn,
 	characterPreferencesEnabled,
@@ -38,13 +38,16 @@ import {
 import type { ScheduledTask } from "../commitments/schema.ts";
 import { loadConfig } from "../config.ts";
 import { sendText, type TurnContext } from "../contracts/messaging.ts";
-
 import {
 	formatImageDimensions,
 	prepareImageContext,
 	readImageDimensions,
 	selectRecentImage,
 } from "../image-context.ts";
+import {
+	canSendImageReaction,
+	imageReactionPrompt,
+} from "../image-reactions.ts";
 import { log } from "../logger.ts";
 import { reinforceRecalledFacts } from "../memory/index.ts";
 import { OngoingEvents } from "../ongoing-events.ts";
@@ -407,6 +410,7 @@ export async function processConversation(
 			if (repeat) return false;
 			uncertainOverlap = repeat === null;
 		}
+		let reactionRule: ImageReactionRule | undefined;
 		let responseText = agenda.taskResponse;
 		if (responseText === undefined) {
 			const preferenceInput = characterPreferenceInput(
@@ -450,9 +454,18 @@ export async function processConversation(
 				ttsAvailable: delivery.capabilities.voiceMessages && isTtsAvailable(),
 				channel: delivery.capabilities,
 			});
+			const rule = promptCtx.botRules?.imageReactions;
+			if (
+				!options.groupAutoReply &&
+				!options.groupQuestion &&
+				!reviewDraft &&
+				canSendImageReaction(ctx, rule, buffer.lastImageReactionAt)
+			)
+				reactionRule = rule;
 			const renderedFactIds = new Set<string>();
 			const systemPrompt =
 				(await dependencies.assemble(promptCtx, renderedFactIds)) +
+				(reactionRule ? imageReactionPrompt(reactionRule) : "") +
 				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If unavailable, say you cannot confirm it." +
 				(commitmentContext ||
 					"\nNo scheduling result is available for this turn. Do not promise to check an event or send something later.") +
@@ -540,6 +553,7 @@ export async function processConversation(
 
 		// Process and send the response
 		result = await dependencies.send({
+			reactionRule,
 			ctx,
 			responseText,
 			lastSelfie: agenda.taskResponse === undefined ? lastSelfie : undefined,

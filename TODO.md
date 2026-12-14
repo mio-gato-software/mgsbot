@@ -9,6 +9,14 @@ Living document. Rules:
 
 ## Pending
 
+### Verify visual reactions with a test Telegram account and OpenAI GIF access
+
+- **Why** — Offline tests cover the cooldown, API request formats, preview generation and delivery receipts. They cannot measure whether the model catches a visual joke or confirm GIF access for a particular account.
+- **Prerequisites** — A private test bot, a separate store, an OpenAI project with GIF access and a small generation budget.
+- **What to do** — Try a neutral photo and a synthetic teasing meme in the same conversation. Check the configured style, repeat during cooldown, restart and repeat again. After the interval, try animated output and inspect the Telegram loop. Keep private observations outside the repository.
+- **Size** — Small with a one-minute test cooldown and accounts ready.
+- Added 2026-12-14.
+
 ### Verify the WhatsApp adapter with an eligible Cloud API test account
 
 - **Why** — Signed webhook fixtures, a local server and simulated API receipts cover the application flow. They cannot verify a real subscription or the recipient identifiers enabled for a particular Meta app.

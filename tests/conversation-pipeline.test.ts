@@ -5,7 +5,9 @@ import {
 	observeConversationTurn,
 	processConversation,
 } from "../src/adapters/telegram/conversation.ts";
+import * as appearance from "../src/appearance.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
+import * as botRules from "../src/bot-rules.ts";
 import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
 import { RECENT_IMAGE_MAX_AGE_MS } from "../src/image-context.ts";
 import * as imageScheduler from "../src/image-scheduler.ts";
@@ -1200,4 +1202,113 @@ test("queued reminders are compared with the delivered request before chat gener
 	expect(await processConversation(ctx, text, "Ada", {}, services)).toBe(true);
 	expect(photos).toEqual(["selfie-fixture"]);
 	expect(classified).toEqual(reminders);
+});
+
+test("OpenAI reactions use the latest image and chat context, then suppress even repeated model markers", async () => {
+	const id = ++chatId;
+	const settings = {
+		OPENAI_API_KEY: "test-offline",
+		IMAGE_PROVIDER: "openai",
+		OPENAI_IMAGE_MODEL: "gpt-image-2.6-sunburst",
+	};
+	const original = Object.keys(settings).map(
+		(key) => [key, process.env[key]] as const,
+	);
+	Object.assign(process.env, settings);
+	const when = "Una broma visual a tu costa";
+	const style = "Humor seco, dibujo a tinta";
+	const base = spyOn(appearance, "getBaseImagePath").mockReturnValue(
+		"base.png",
+	);
+	const rules = spyOn(botRules, "loadBotRules").mockReturnValue({
+		imageReactions: {
+			enabled: true,
+			format: "gif",
+			cooldownMinutes: 20,
+			style,
+			when,
+			useCharacter: "auto",
+		},
+	});
+	const services = dependencies();
+	const prompts: string[] = [];
+	const turns = [
+		"Mira esto",
+		"Así quedaste después de tu predicción",
+		"Va otro",
+	];
+	let calls = 0;
+	let deliveries = 0;
+	services.generate = async (system, messages) => {
+		prompts.push(system);
+		if (prompts.length === 2) {
+			expect(messages.at(-1)?.mediaAttachment?.data).toBe("YQ==");
+			expect(messages.some((m) => m.content.includes("Mira esto"))).toBe(true);
+		}
+		return prompts.length === 1
+			? "A ver."
+			: prompts.length === 2
+				? "[IMAGE_REACTION_SELF: theatrical bow] Todo un éxito."
+				: "[IMAGE_REACTION: melting trophy] Todo un éxito.";
+	};
+	services.send = (options) =>
+		sendResponse(options, {
+			...defaultResponseDependencies,
+			generateImageReaction: async (format, scene, renderStyle, reference) => {
+				expect(reference).toBe("base.png");
+				calls++;
+				expect([format, scene, renderStyle]).toEqual([
+					"gif",
+					"theatrical bow",
+					style,
+				]);
+				return Buffer.from("fixture");
+			},
+		});
+	try {
+		for (const [i, text] of turns.entries()) {
+			const { ctx, spies } = makeMockContext({
+				chatId: id,
+				chatType: "group",
+				messageId: 10 + i * 2,
+				caption: text,
+				photo: [{ file_id: "synthetic", width: 200, height: 200 }],
+			});
+			ctx.replyWithAnimation = async (_, options) => {
+				expect(options?.reply_parameters?.message_id).toBe(12);
+				deliveries++;
+				return { message_id: 13, date: 100 } as never;
+			};
+			await processConversation(
+				ctx,
+				text,
+				"Ada",
+				{
+					mentionType: "reply",
+					mediaAttachment: { data: "YQ==", mimeType: "image/png" },
+				},
+				services,
+			);
+			if (i === 1) expect(spies.replies).toHaveLength(0);
+			if (i === 2)
+				expect(spies.replies.map((r) => r.text)).toEqual(["Todo un éxito."]);
+		}
+		expect(prompts[1]).toContain(when);
+		expect(prompts[1]).toContain(style);
+		expect(prompts[1]).toContain("[IMAGE_REACTION_SELF:");
+		expect(prompts[1]).toContain("[IMAGE_REACTION:");
+		expect(prompts[2]).not.toContain("IMAGE_REACTION");
+		expect([calls, deliveries]).toEqual([1, 1]);
+		const saved = await loadSensory(id);
+		expect(saved.messages.find((m) => m.messageId === 13)?.content).toContain(
+			"theatrical bow",
+		);
+		expect(JSON.stringify(saved)).not.toContain("IMAGE_REACTION");
+	} finally {
+		base.mockRestore();
+		rules.mockRestore();
+		for (const [key, value] of original)
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+	}
 });

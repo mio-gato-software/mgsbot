@@ -22,6 +22,7 @@ export interface ResponsePlan {
 	text: string;
 	textOutsideSpeech: string;
 	speech?: string;
+	imageReaction?: { scene: string; self: boolean };
 	image?: { prompt: string; self: boolean; edit?: true };
 	selfieFollowUp?: { action: "resend" } | { action: "retake"; prompt: string };
 	reaction?: string;
@@ -44,6 +45,12 @@ export function parseResponse(
 		.replaceAll(SILENCE_MARKER, "")
 		.replace(/\[(?:IMAGE(?:_SELF|_EDIT)?|SELFIE_RETAKE|REACT):\s*\]/g, "")
 		.trim();
+	// Decode a structured model marker only. Never inspect user text here.
+	const reactionMatch = /\[IMAGE_REACTION(_SELF)?:\s*([^\]]*)\]/g;
+	const visualMarkers = [...text.matchAll(reactionMatch)];
+	const visual = visualMarkers.length === 1 ? visualMarkers[0] : undefined;
+	const scene = visual?.[2]?.trim();
+	text = text.replace(reactionMatch, "").trim();
 	const reaction = text.match(REACTION_MARKER_REGEX)?.[1]?.trim();
 	text = text.replace(/\[REACT:\s*[^\]]+\]/g, "").trim();
 	const resend = text.includes("[SELFIE_RESEND]");
@@ -85,6 +92,16 @@ export function parseResponse(
 	return {
 		text,
 		textOutsideSpeech,
+		...(scene &&
+			scene.length <= 1000 &&
+			!scene.includes("[") &&
+			!selfieFollowUp &&
+			!image &&
+			!reaction &&
+			!speeches.length &&
+			!unquoted.includes(SILENCE_MARKER) && {
+				imageReaction: { scene, self: !!visual?.[1] },
+			}),
 		...(selfieFollowUp && { selfieFollowUp }),
 		speech:
 			options.allowSpeech && speeches.length ? speeches.join("\n") : undefined,

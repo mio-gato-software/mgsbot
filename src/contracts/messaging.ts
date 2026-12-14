@@ -20,6 +20,7 @@ export interface ChannelCapabilities {
 	proactive: boolean;
 	reactions: boolean;
 	quotedReplies: boolean;
+	animations?: boolean;
 	images: boolean;
 	voiceMessages: boolean;
 	typingIndicator: boolean;
@@ -58,6 +59,7 @@ export type OutgoingMessage = (
 			caption?: string;
 			filename: string;
 	  }
+	| { kind: "animation"; gif: Buffer }
 	| { kind: "voice"; path: string }
 ) & { quote?: MessageId; formatted?: boolean };
 
