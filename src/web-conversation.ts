@@ -3,7 +3,11 @@ import type { generateResponse } from "./ai/core.ts";
 import { withUsageContext } from "./ai/provider-usage.ts";
 import { searchWithPreferences } from "./commitments/search.ts";
 import { log } from "./logger.ts";
-import { ONGOING_INSTRUCTIONS, type OngoingEvents } from "./ongoing-events.ts";
+import {
+	ONGOING_INSTRUCTIONS,
+	type OngoingEvents,
+	type VisualTurn,
+} from "./ongoing-events.ts";
 import {
 	abortable,
 	CHAT_TIMEOUT_MS,
@@ -226,6 +230,7 @@ export async function generateWithWebSearch(
 		fallbackGenerate?: typeof generateResponse;
 		web: ConversationWebContext;
 		ongoingEvents?: OngoingEvents;
+		latestVisual?: VisualTurn;
 		weather?: ConversationWeatherContext;
 		announce: (text: string) => Promise<void>;
 		/** Yield to another authorized workflow before announcing or executing a lookup. */
@@ -336,7 +341,11 @@ export async function generateWithWebSearch(
 		if (!hasLookups) return generateStep(input.systemPrompt, remaining);
 		const event =
 			canSearch && !input.delivery
-				? await input.ongoingEvents?.prepare(input.chatId, messages)
+				? await input.ongoingEvents?.prepare(
+						input.chatId,
+						messages,
+						input.latestVisual,
+					)
 				: undefined;
 		if (event && "reply" in event) return event.reply;
 		const silent = !!event || input.delivery === "scheduled";

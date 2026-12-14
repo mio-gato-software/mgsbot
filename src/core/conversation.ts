@@ -458,7 +458,6 @@ export async function processConversation(
 			if (
 				!options.groupAutoReply &&
 				!options.groupQuestion &&
-				!reviewDraft &&
 				canSendImageReaction(ctx, rule, buffer.lastImageReactionAt)
 			)
 				reactionRule = rule;
@@ -466,7 +465,7 @@ export async function processConversation(
 			const systemPrompt =
 				(await dependencies.assemble(promptCtx, renderedFactIds)) +
 				(reactionRule ? imageReactionPrompt(reactionRule) : "") +
-				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If unavailable, say you cannot confirm it." +
+				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If the answer requires a live fact you cannot verify, say so. A playful response to a fictional scene needs no factual claim or verification disclaimer." +
 				(commitmentContext ||
 					"\nNo scheduling result is available for this turn. Do not promise to check an event or send something later.") +
 				(lastSelfie && messageId
@@ -508,6 +507,10 @@ export async function processConversation(
 				fallbackGenerate,
 				web: dependencies.web,
 				ongoingEvents: dependencies.ongoingEvents,
+				latestVisual:
+					incomingImage || options.imageDescription || options.mediaAttachment
+						? { speakerText: directUserText?.slice(0, 2000) ?? null }
+						: undefined,
 				weather: dependencies.weather,
 				useCachedContext: capabilities.durableMemory && !skipHistoricalContext,
 				interceptFirstLookup:
@@ -522,15 +525,20 @@ export async function processConversation(
 				},
 			});
 			if (reviewDraft && !deferred) {
-				const candidate = parseResponse(responseText, {
+				const plan = parseResponse(responseText, {
 					allowImages: shouldGenImage || allowPhotoRequest,
 					allowImageEdits: !!userImagePath,
 					allowSpeech: false,
-				}).image;
-				if (candidate && !candidate.self)
-					deferred = await reviewDraft(candidate.prompt);
+				});
+				// Having a report to check does not mean this turn requested it.
+				const brief =
+					plan.image && !plan.image.self
+						? plan.image.prompt
+						: reactionRule && plan.imageReaction?.scene;
+				if (brief) deferred = await reviewDraft(brief);
 			}
 			if (deferred) {
+				reactionRule = undefined;
 				await deferred();
 				responseText = agenda.taskResponse ?? responseText;
 			}

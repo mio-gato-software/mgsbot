@@ -1312,3 +1312,109 @@ test("OpenAI reactions use the latest image and chat context, then suppress even
 			else process.env[key] = value;
 	}
 });
+
+test("an active report permits independent visual banter but gets priority when requested", async () => {
+	const key = process.env.OPENAI_API_KEY;
+	const provider = process.env.IMAGE_PROVIDER;
+	process.env.OPENAI_API_KEY = "test-offline";
+	process.env.IMAGE_PROVIDER = "openai";
+	const rules = spyOn(botRules, "loadBotRules").mockReturnValue({
+		imageReactions: {
+			enabled: true,
+			format: "image",
+			cooldownMinutes: 30,
+			useCharacter: "auto",
+			when: "Una broma sobre tu equipo",
+			style: "Caricatura",
+		},
+	});
+	try {
+		for (const report of [false, true]) {
+			const caption = report
+				? "Reenvíame el informe de ayer"
+				: "Lola, mira lo que le hicieron a tu equipo";
+			const { ctx, spies } = makeMockContext({
+				chatType: "group",
+				chatId: ++chatId,
+				caption,
+				photo: [{ file_id: "fixture", width: 256, height: 256 }],
+			});
+			const services = dependencies();
+			const reviewed: string[] = [];
+			const delivered: string[] = [];
+			const visual: unknown[] = [];
+			let searches = 0;
+			services.web = {
+				isEnabled: () => true,
+				context: async () => "",
+				refreshHeadlines: async () => {},
+				search: async () => {
+					searches++;
+					return "";
+				},
+			};
+			services.ongoingEvents = new OngoingEvents(
+				async (state) => {
+					visual.push(state.latestVisual);
+					return {
+						answers: {
+							event: { type: "choice", choice: "identify", confidence: 1 },
+						},
+					};
+				},
+				async () => JSON.stringify({ kind: "ordinary" }),
+			);
+			services.commitments = async (_r, _s, execution) => {
+				execution?.onReportReview?.(async (brief) => {
+					reviewed.push(brief);
+					if (report) return async () => execution.reply("Informe solicitado");
+				});
+				return "";
+			};
+			services.generate = async (system) => {
+				expect(system).toContain("Una broma sobre tu equipo");
+				return "[IMAGE_REACTION: a flying broom] ¡A volar!";
+			};
+			services.send = (options) =>
+				sendResponse(options, {
+					...defaultResponseDependencies,
+					generateImageReaction: async (format, scene) => {
+						delivered.push(format, scene);
+						return Buffer.from("fixture");
+					},
+				});
+			ctx.replyWithPhoto = async () => {
+				delivered.push("photo");
+				return {
+					message_id: 2,
+					date: 100,
+					photo: [{ file_id: "reaction" }],
+				} as never;
+			};
+			const imageDescription = "Dibujo de los Rojos barriendo a los Azules";
+			await processConversation(
+				ctx,
+				`[Image] ${imageDescription}\n${caption}`,
+				"Ada",
+				{ mentionType: "name", imageDescription },
+				services,
+			);
+			expect(visual).toEqual([{ speakerText: caption }]);
+			expect(searches).toBe(0);
+			expect(reviewed).toEqual(["a flying broom"]);
+			expect(delivered).toEqual(
+				report ? [] : ["image", "a flying broom", "photo"],
+			);
+			expect(spies.replies.map((r) => r.text)).toEqual(
+				report ? ["Informe solicitado"] : [],
+			);
+			expect(!!(await loadSensory(chatId)).lastImageReactionAt).toBe(!report);
+		}
+	} finally {
+		rules.mockRestore();
+		if (key === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = key;
+		if (provider === undefined) delete process.env.IMAGE_PROVIDER;
+		else process.env.IMAGE_PROVIDER = provider;
+	}
+});

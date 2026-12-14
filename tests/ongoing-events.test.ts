@@ -296,3 +296,42 @@ test("live turns bypass seeded page and search caches, keep existing limits and 
 	expect(await web.context(30)).not.toContain(live);
 	expect(await web.read(30, url)).toContain("old");
 });
+
+test("the same teams can be a visual joke or a request to verify live progress", async () => {
+	const { f, input } = fixture();
+	await generateWithWebSearch(input);
+	f.calls.length = 0;
+	const picture = (speakerText: string) =>
+		generateWithWebSearch({
+			...input,
+			messages: [
+				{ role: "assistant", content: "Yo siempre voy por los Azules." },
+				{
+					role: "user",
+					content:
+						"[Image] Un dibujo de los Rojos barriendo a los Azules. " +
+						speakerText,
+					mediaAttachment: { data: "test-bytes", mimeType: "image/jpeg" },
+				},
+			],
+			latestVisual: { speakerText },
+		});
+	f.decision = choice("same");
+	f.action = JSON.stringify({ kind: "ordinary" });
+	f.draft = "¡Esa escoba es de utilería!";
+	expect(await picture("¿Dónde te metiste, fanática?")).toBe(f.draft);
+	expect(f.calls).toEqual(["ongoing-event-identification", "cache", "draft"]);
+	expect(JSON.stringify(f.contexts)).not.toContain("test-bytes");
+
+	f.calls.length = 0;
+	f.action = JSON.stringify({ kind: "same" });
+	f.draft = "Los Azules siguen arriba 3-2.";
+	expect(await picture("Jajaja, pero ¿cuánto van de verdad?")).toBe(f.draft);
+	expect(f.contexts.at(-1)?.activeEvent).toBe(query);
+	expect(f.calls).toEqual([
+		"ongoing-event-identification",
+		"search",
+		"draft",
+		"ongoing-event-verification",
+	]);
+});
