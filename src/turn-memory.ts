@@ -76,7 +76,10 @@ export async function prepareTurn(
 				content: storedUserContent,
 				userText: directUserText,
 				userTextVerified: directUserText === undefined ? undefined : true,
-				timestamp: Date.now(),
+				timestamp:
+					route.kind === "observe"
+						? (route.timestamp ?? Date.now())
+						: Date.now(),
 				image: incomingImage,
 			};
 			const overflow = await addMessageToSensory(

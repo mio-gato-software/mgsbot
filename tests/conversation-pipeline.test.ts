@@ -4,11 +4,14 @@ import {
 	defaultConversationDependencies,
 	observeConversationTurn,
 	processConversation,
+	telegramTurn,
 } from "../src/adapters/telegram/conversation.ts";
 import * as appearance from "../src/appearance.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
 import * as botRules from "../src/bot-rules.ts";
+import * as state from "../src/bot-state.ts";
 import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
+import { processGroupBacklog } from "../src/core/group-backlog.ts";
 import { RECENT_IMAGE_MAX_AGE_MS } from "../src/image-context.ts";
 import * as imageScheduler from "../src/image-scheduler.ts";
 import {
@@ -47,6 +50,63 @@ function dependencies(): ConversationDependencies {
 	};
 }
 afterEach(() => backgroundTasks.drain());
+test.each([true, false, null])(
+	"backlog participation considers earlier turns and stays quiet without a positive decision (%s)",
+	async (decision) => {
+		const room = ++chatId;
+		const awake = spyOn(state, "isSleepingHour").mockReturnValue(false);
+		const services = dependencies();
+		const { ctx, spies } = makeMockContext({ chatType: "group", chatId: room });
+		const texts = [
+			"Iris, ¿alguna sugerencia?",
+			"Es para el sábado",
+			"En el parque",
+			"Seremos ocho",
+			"Desde el mediodía",
+			"Irá mi hermana",
+			"Tenemos mesa",
+			"Le llevo las llaves a Leo",
+		];
+		const parts = texts.map((text, i) => {
+			const context = telegramTurn(ctx, text, "Ada");
+			context.turn.directUserText = text;
+			context.turn.messageId = i + 1;
+			return { context, mention: "none" as const };
+		});
+		const classified: string[] = [];
+		const generated: string[] = [];
+		services.getGroupReplyFallback = undefined;
+		services.generate = async (_system, messages) => {
+			generated.push(messages.at(-1)?.content ?? "");
+			return "A la sombra se come mejor.";
+		};
+		try {
+			await processGroupBacklog(
+				parts,
+				services,
+				async (_name, _previous, transcript) => {
+					classified.push(transcript);
+					return decision;
+				},
+			);
+		} finally {
+			awake.mockRestore();
+		}
+		expect(classified).toHaveLength(1);
+		expect(
+			JSON.parse(classified[0] ?? "[]").map(
+				(item: { text: string }) => item.text,
+			),
+		).toEqual(texts);
+		expect(generated).toEqual(decision ? classified : []);
+		expect(spies.replies).toHaveLength(decision ? 1 : 0);
+		expect(
+			(await loadSensory(room)).messages
+				.filter((m) => m.role === "user")
+				.map((m) => m.userText),
+		).toEqual(texts);
+	},
+);
 test("a complete turn sends and persists the same reply", async () => {
 	const { ctx, spies } = makeMockContext({ chatId: ++chatId });
 	const services = dependencies();

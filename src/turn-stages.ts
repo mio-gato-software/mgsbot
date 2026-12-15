@@ -19,7 +19,7 @@ export interface TurnInput {
 	replyContext?: RequestIdentity["replyContext"];
 }
 export type InputRoute =
-	| { kind: "observe" }
+	| { kind: "observe"; timestamp?: number }
 	| {
 			kind: "respond";
 			group: boolean;

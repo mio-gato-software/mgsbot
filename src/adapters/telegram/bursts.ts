@@ -12,8 +12,16 @@ import {
 // A single grammY context owns delivery. Keep the original files available
 // only for the lifetime of that context, outside the durable transport payload.
 const audioParts = new WeakMap<Update, Update[]>();
+const pendingTexts = new WeakMap<Update, Update[]>();
 
-export function telegramBurstKey(ctx: Context): BurstKey | undefined {
+export function telegramBacklog(ctx: Context) {
+	return pendingTexts.get(ctx.update);
+}
+
+export function telegramBurstKey(
+	ctx: Context,
+	pendingBefore = 0,
+): BurstKey | undefined {
 	const m = ctx.message;
 	if (
 		!m?.from ||
@@ -33,6 +41,31 @@ export function telegramBurstKey(ctx: Context): BurstKey | undefined {
 	)
 		return;
 	const group = m.chat.type !== "private";
+	if (
+		m.text &&
+		(m.entities?.some((e) => e.type === "bot_command") ||
+			extractPublicWebUrl({ message: m }))
+	)
+		return;
+	// Stickers have no handler and should not split a pending conversation.
+	if (group && m.date < pendingBefore && (m.text || m.sticker)) {
+		// Outside forums a direct reply can carry its quoted message's ID
+		// as a thread ID. Keep that quote in the transcript with the group.
+		const ordinaryReply =
+			target &&
+			!m.is_topic_message &&
+			!(m.chat.type === "supergroup" && m.chat.is_forum) &&
+			!target.is_automatic_forward &&
+			m.message_thread_id === target.message_id;
+		return {
+			key: JSON.stringify([
+				"backlog",
+				ordinaryReply ? undefined : m.message_thread_id,
+			]),
+			timestamp: m.date * 1000,
+			backlog: true,
+		};
+	}
 	const mention = detectMentionType(ctx, ctx.me.id);
 	const direct = !group || mention !== "none";
 	// Only a DM or a shared bot reply target unambiguously addresses every
@@ -40,11 +73,6 @@ export function telegramBurstKey(ctx: Context): BurstKey | undefined {
 	const mixVoice = !group || mention === "reply";
 	let kind: string;
 	if (m.text) {
-		if (
-			m.entities?.some((e) => e.type === "bot_command") ||
-			extractPublicWebUrl({ message: m })
-		)
-			return;
 		kind = "text";
 	} else if (capabilities.media && m.voice) {
 		if (
@@ -67,10 +95,20 @@ export function telegramBurstKey(ctx: Context): BurstKey | undefined {
 	};
 }
 
-export function combineTelegramUpdates(batch: Update[]): Update {
+export function combineTelegramUpdates(
+	batch: Update[],
+	backlog = false,
+): Update {
 	const last = batch.at(-1);
 	if (!last) throw new Error("Missing Telegram update");
 	if (batch.length === 1 || !last.message) return last;
+	if (backlog) {
+		const texts = batch.filter((item) => item.message?.text);
+		const anchor = texts.at(-1) ?? last;
+		// Never concatenate different speakers into the last sender's own text.
+		if (texts.length > 1) pendingTexts.set(anchor, texts);
+		return anchor;
+	}
 	const message = { ...last.message };
 	const combined = { ...last, message };
 	// Use the voice handler for mixed turns so dictated links still require

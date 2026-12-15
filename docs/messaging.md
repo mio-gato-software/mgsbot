@@ -8,6 +8,12 @@ The queue collects up to ten consecutive messages from one sender in the same ch
 
 Telegram groups ordinary text, voice notes and addressed audio files. Uncaptioned voice notes can share a turn with text in DMs and replies to the same bot message. Mixed turns follow the stricter voice rules for dictated addresses. Audio files remain reference material. Commands, forwarded messages, web links, other attachments and setup stay separate. Each original event keeps its own replay receipt.
 
+## Catching up in Telegram groups
+
+After startup or a polling failure, consecutive group texts sent before recovery can share one brief reply across speakers and reply targets in the same thread. Stickers do not interrupt the batch. The queue collects up to 100 updates for up to ten seconds, closing after 1.8 seconds of quiet or at the next incompatible update. Live messages, DMs, commands, forwards, links and media keep their ordinary handling. Pausing with `/off` or the sleep schedule does not create a backlog.
+
+Each message keeps its own author, time and replay receipt. A mention or reply to the bot anywhere in the batch can prompt a response. Otherwise a model evaluates the exchange as a whole and can leave it unanswered. The bot uses bounded excerpts to summarize what still matters. The combined turn is text-only and cannot change tasks or preferences on anyone's behalf. Send such requests individually once the bot is online.
+
 ## Run a client
 
 Install dependencies with `bun install --frozen-lockfile` and configure `OPENAI_API_KEY` or `GOOGLE_API_KEY`. Choose a client with `--channel` or set `MESSAGING_CHANNEL` in the environment. The flag wins. Telegram remains the default.

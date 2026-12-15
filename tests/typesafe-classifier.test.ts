@@ -8,6 +8,7 @@ import {
 } from "bun:test";
 import {
 	classifyEditIntent,
+	classifyGroupBacklog,
 	classifyGroupSocialIntent,
 	classifyRepeatedSelfie,
 } from "../src/ai/classifiers.ts";
@@ -693,6 +694,28 @@ test.each([
 		});
 		expect(decisionsSpy).toHaveBeenCalledTimes(1);
 		expect(legacySpy).toHaveBeenCalledTimes(1);
+	},
+);
+
+test.each([
+	["Iris, ¿nos das una idea?", "Para la cena de mañana", 0.97],
+	["¿Sigues ahí, Iris?", "Se lo preguntaba a ella", 0.92],
+	["¿Llevas el postre?", "Sí, ya está en el auto", 0.04],
+])(
+	"Decisions sees the entire delayed exchange: %s",
+	async (first, second, probability) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(noTextFallback, () => ({
+			answers: [{ name: "reply", type: "predicate", probability }],
+		}));
+		const pending = JSON.stringify([first, second]);
+		expect(await classifyGroupBacklog("Iris", [], pending)).toBe(
+			probability > 0.8,
+		);
+		expect(decisionsSpy?.mock.calls[0]?.[0].input[0]).toMatchObject({
+			content: [{ type: "input_json", data: { pending, botName: "Iris" } }],
+		});
+		expect(legacySpy).not.toHaveBeenCalled();
 	},
 );
 

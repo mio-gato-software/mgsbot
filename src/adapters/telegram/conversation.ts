@@ -1,4 +1,5 @@
-import type { Context } from "grammy";
+import { Context } from "grammy";
+import type { Update } from "grammy/types";
 import type { TurnContext } from "../../contracts/messaging.ts";
 import {
 	type ConversationDependencies,
@@ -6,8 +7,15 @@ import {
 	observeConversationTurn as observe,
 	processConversation as respond,
 } from "../../core/conversation.ts";
+import { processGroupBacklog } from "../../core/group-backlog.ts";
 import { telegramDelivery } from "./delivery.ts";
 import { getMessageImage, getRepliedBotImage } from "./images.ts";
+import {
+	buildReplyAwareTextContent,
+	detectMentionType,
+	getTelegramReplyContext,
+	getTelegramUserName,
+} from "./routing.ts";
 import { isGroupChat, normalizeTurn } from "./telegram-context.ts";
 
 export {
@@ -63,4 +71,27 @@ export async function observeConversationTurn(
 	transcript?: string,
 ) {
 	if (ctx.chat) await observe(telegramTurn(ctx, content, name, transcript));
+}
+
+export function handleTelegramBacklog(
+	ctx: Context,
+	backlog: Update[],
+	dependencies?: ConversationDependencies,
+) {
+	return processGroupBacklog(
+		backlog.map((update) => {
+			const part = new Context(update, ctx.api, ctx.me);
+			const reply = getTelegramReplyContext(part, ctx.me.id);
+			const content = buildReplyAwareTextContent(
+				part.message?.text ?? "",
+				reply,
+			);
+			return {
+				context: telegramTurn(part, content, getTelegramUserName(part.from)),
+				mention: detectMentionType(part, ctx.me.id),
+				reply,
+			};
+		}),
+		dependencies,
+	);
 }

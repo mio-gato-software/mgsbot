@@ -309,22 +309,24 @@ export async function editIntentWithTypedProvider(
 	return null;
 }
 
-export async function repeatedSelfieWithTypedProvider(
+export async function predicateWithTypedProvider(
+	name: string,
 	state: Record<string, unknown>,
 	instructions: string,
 ): Promise<boolean | null> {
 	const result = z
 		.object({
 			answers: z.object({
-				repeat: z.object({ type: z.literal("noul"), noul: probability }),
+				[name]: z.object({ type: z.literal("noul"), noul: probability }),
 			}),
 		})
 		.safeParse(
 			await evaluateTypedQuestions(state, {
-				repeat: { type: "noul", instructions },
+				[name]: { type: "noul", instructions },
 			}),
 		);
 	if (!result.success) return null;
-	const score = result.data.answers.repeat.noul;
+	const score = result.data.answers[name]?.noul;
+	if (score === undefined) return null;
 	return score >= 0.8 ? true : score <= 0.2 ? false : null;
 }

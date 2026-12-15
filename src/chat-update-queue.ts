@@ -10,6 +10,8 @@ const MAX_MESSAGES = 10;
 export interface BurstKey {
 	key: string;
 	timestamp: number;
+	/** Recovered conversation, bounded by the queue capacity instead of live typing gaps. */
+	backlog?: boolean;
 }
 
 interface Job<T> {
@@ -63,6 +65,7 @@ export class ChatUpdateQueue<T = never> {
 		const now = Date.now();
 		const tail = queue.at(-1);
 		const burst = entry?.burst;
+		const limit = burst?.backlog ? this.maxPending : MAX_MESSAGES;
 		// Only adjacent pending messages can share a turn. A different event
 		// releases the previous turn immediately, including before commands.
 		const collecting = tail?.timer;
@@ -76,9 +79,11 @@ export class ChatUpdateQueue<T = never> {
 			collecting &&
 			tail?.burst &&
 			tail.burst.key === burst.key &&
-			Math.abs(burst.timestamp - tail.burst.timestamp) <= MAX_EVENT_GAP_MS &&
+			burst.backlog === tail.burst.backlog &&
+			(burst.backlog ||
+				Math.abs(burst.timestamp - tail.burst.timestamp) <= MAX_EVENT_GAP_MS) &&
 			now - tail.startedAt < MAX_WAIT_MS &&
-			tail.messages.length < MAX_MESSAGES
+			tail.messages.length < limit
 		) {
 			job = tail;
 		} else {
@@ -89,7 +94,7 @@ export class ChatUpdateQueue<T = never> {
 		job.burst = burst;
 		if (
 			burst &&
-			job.messages.length < MAX_MESSAGES &&
+			job.messages.length < limit &&
 			this.pending < this.maxPending
 		) {
 			job.timer = setTimeout(

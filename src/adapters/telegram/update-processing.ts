@@ -100,6 +100,10 @@ export function startBotRunner(
 			bot.errorHandler(error as Parameters<typeof bot.errorHandler>[0]),
 	);
 	let inbox: UpdateInbox | undefined;
+	// Freeze this boundary across poll pages. Time spent queued for a busy
+	// handler must never turn a live message into a recovered one.
+	let pendingBefore = 0;
+	let retrying = false;
 	const allowed = (update: Update) => {
 		const ctx = new Context(update, bot.api, bot.botInfo);
 		return ctx.chat?.type === "private"
@@ -111,6 +115,7 @@ export function startBotRunner(
 		const ctx = new Context(update, bot.api, bot.botInfo);
 		const chat = ctx.chat;
 		const persisted = allowed(update);
+		const burst = persisted ? burstKey?.(ctx, pendingBefore) : undefined;
 		const accepted = queue.enqueue(
 			chat ? String(chat.id) : `update:${update.update_id}`,
 			async (updates) => {
@@ -121,14 +126,14 @@ export function startBotRunner(
 				const batch = store.startBatch(updates);
 				if (!batch.length) return;
 				try {
-					await bot.handleUpdate(combineTelegramUpdates(batch));
+					await bot.handleUpdate(combineTelegramUpdates(batch, burst?.backlog));
 					store.finishBatch(batch, health.isStopping() ? "uncertain" : "done");
 				} catch (error) {
 					store.finishBatch(batch, "uncertain");
 					throw error;
 				}
 			},
-			{ message: update, burst: persisted ? burstKey?.(ctx) : undefined },
+			{ message: update, burst },
 		);
 		intake.add(accepted);
 		try {
@@ -141,6 +146,7 @@ export function startBotRunner(
 		{
 			init: async () => {
 				await bot.init();
+				pendingBefore = Math.floor(Date.now() / 1000);
 				inbox = new UpdateInbox(bot.botInfo.id);
 				const { pending, interrupted } = inbox.recover(allowed);
 				if (interrupted)
@@ -151,7 +157,10 @@ export function startBotRunner(
 			},
 			api: {
 				getUpdates: async (...args: Parameters<typeof bot.api.getUpdates>) => {
+					if (retrying) pendingBefore = Math.floor(Date.now() / 1000);
+					retrying = true;
 					const updates = await bot.api.getUpdates(...args);
+					retrying = false;
 					if (!inbox) throw new Error("Telegram inbox unavailable");
 					inbox.admit(updates, allowed);
 					return updates;

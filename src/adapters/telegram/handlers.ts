@@ -8,9 +8,11 @@ import { log } from "../../logger.ts";
 import { isTimeoutError } from "../../operation-deadline.ts";
 import { isSimpleAssistantMode } from "../../prompt/modes.ts";
 import { safeMediaExtension } from "../../utils.ts";
+import { telegramBacklog } from "./bursts.ts";
 import { registerCommands } from "./commands.ts";
 import {
 	getUserDisplayName,
+	handleTelegramBacklog,
 	isGroupChat,
 	observeConversationTurn,
 	processConversation,
@@ -152,6 +154,8 @@ export function registerHandlers(bot: Bot): void {
 			)
 		)
 			return;
+		const backlog = telegramBacklog(ctx);
+		if (backlog) return handleTelegramBacklog(ctx, backlog);
 		const userName = getUserDisplayName(ctx);
 		await dispatchText({
 			...routingInput(ctx),

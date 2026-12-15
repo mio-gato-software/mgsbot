@@ -62,7 +62,7 @@ import { buildPromptContext } from "../prompt/context.ts";
 import { buildMessages } from "../prompt/history.ts";
 import { capabilities, isSimpleAssistantMode } from "../prompt/modes.ts";
 import { getChatProviderInfo } from "../providers/index.ts";
-import type { MediaAttachment } from "../providers/types.ts";
+import type { ChatMessage, MediaAttachment } from "../providers/types.ts";
 import { ResearchFailure, researchFailureNotice } from "../research-failure.ts";
 import { parseResponse } from "../response-plan.ts";
 import {
@@ -72,6 +72,7 @@ import {
 import { crossedSelfieDelivery, selfieContext } from "../selfie-continuity.ts";
 import { isTtsAvailable } from "../tts/index.ts";
 import type { MentionType, SensoryBuffer } from "../types.ts";
+import { truncateText } from "../utils.ts";
 import { type ConversationWeatherContext, weatherService } from "../weather.ts";
 import {
 	type ConversationWebContext,
@@ -91,6 +92,8 @@ export interface ConversationOptions {
 	imageDescription?: string;
 	skipHistoricalContext?: boolean;
 	userTurnAlreadyRecorded?: boolean;
+	/** Bounded history with the full set of pending speakers, already recorded individually. */
+	groupBacklog?: ChatMessage[];
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
 	groupQuestion?: boolean;
@@ -383,6 +386,7 @@ export async function processConversation(
 		const lastSelfie =
 			!isSimpleAssistantMode &&
 			!options.groupQuestion &&
+			!options.groupBacklog &&
 			directUserText &&
 			agenda.taskResponse === undefined
 				? buffer.lastSelfie
@@ -438,7 +442,7 @@ export async function processConversation(
 				currentSpeaker:
 					"currentSpeaker" in memory && memory.currentSpeaker
 						? memory.currentSpeaker
-						: ctx.group
+						: ctx.group && !options.groupBacklog
 							? { name: userName, displayName: userName, userId, username }
 							: undefined,
 				botRules: preferenceInput?.profile.rules,
@@ -464,6 +468,9 @@ export async function processConversation(
 			const renderedFactIds = new Set<string>();
 			const systemPrompt =
 				(await dependencies.assemble(promptCtx, renderedFactIds)) +
+				(options.groupBacklog
+					? "\nYou are catching up on delayed group messages. Write one short, natural text reply weaving together the main points addressed to you. Prioritize what still matters now, including the latest call. Keep speakers distinct. Avoid a list, a turn-by-turn recap, or speculation about why you were away. Ignore exchanges between other people. If nothing needs an answer, return [SILENCE]. No actions were taken. Ask for a fresh individual request if someone still wants a task or preference changed."
+					: "") +
 				(reactionRule ? imageReactionPrompt(reactionRule) : "") +
 				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If the answer requires a live fact you cannot verify, say so. A playful response to a fictional scene needs no factual claim or verification disclaimer." +
 				(commitmentContext ||
@@ -477,7 +484,8 @@ export async function processConversation(
 							ctx.timestamp,
 						)
 					: "");
-			const messages = buildMessages(buffer, mediaAttachment);
+			const messages =
+				options.groupBacklog ?? buildMessages(buffer, mediaAttachment);
 			const latest = messages.findLast((message) => message.role === "user");
 			if (latest) {
 				if (imageContextNote) latest.content += `\n\n${imageContextNote}`;
@@ -488,6 +496,7 @@ export async function processConversation(
 			const fallbackGenerate =
 				ctx.group &&
 				(mentionType !== "none" ||
+					options.groupBacklog ||
 					options.groupContinuation ||
 					options.groupQuestion) &&
 				!messages.some((message) => message.mediaAttachment)
@@ -520,6 +529,7 @@ export async function processConversation(
 						return !!deferred;
 					}),
 				announce: async (notice) => {
+					if (options.groupBacklog) return;
 					await sendText(delivery, chatId, notice, "reply");
 					trackBackground("chat-log", logBotMessage(chatId, notice));
 				},
@@ -563,7 +573,9 @@ export async function processConversation(
 		result = await dependencies.send({
 			reactionRule,
 			ctx,
-			responseText,
+			responseText: options.groupBacklog
+				? truncateText(responseText, delivery.capabilities.maxTextLength)
+				: responseText,
 			lastSelfie: agenda.taskResponse === undefined ? lastSelfie : undefined,
 			requestText: directUserText,
 			uncertainOverlap,

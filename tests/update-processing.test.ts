@@ -1,11 +1,21 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Bot, Context } from "grammy";
-import { telegramBurstKey } from "../src/adapters/telegram/bursts.ts";
+import {
+	telegramBacklog,
+	telegramBurstKey,
+} from "../src/adapters/telegram/bursts.ts";
+import {
+	defaultConversationDependencies,
+	handleTelegramBacklog,
+} from "../src/adapters/telegram/conversation.ts";
+import { UpdateInbox } from "../src/adapters/telegram/inbox.ts";
 import {
 	registerUpdateProcessing,
 	startBotRunner,
 } from "../src/adapters/telegram/update-processing.ts";
+import * as state from "../src/bot-state.ts";
 import { loadConfig, saveConfig } from "../src/config.ts";
+import { loadSensory } from "../src/memory/sensory.ts";
 import {
 	cancelActiveOperations,
 	currentOperationSignal,
@@ -231,6 +241,185 @@ test("Telegram batches keep commands, quoted targets, threads, forwards and peop
 		expect(key({ reply_to_message: { message_id: 8 } })).not.toBe(
 			key({ reply_to_message: { message_id: 9 } }),
 		);
+	} finally {
+		saveConfig(old);
+	}
+});
+
+function groupUpdate(id: number, sender: number, text: string, date: number) {
+	return {
+		update_id: id,
+		message: {
+			message_id: id,
+			date,
+			chat: { id: -101, type: "supergroup" as const, title: "Group" },
+			from: {
+				id: sender,
+				is_bot: false,
+				first_name: sender === 200 ? "Ada" : "Sol",
+			},
+			text,
+		},
+	};
+}
+
+test("queued and polled group messages yield one catch-up, then live turns resume", async () => {
+	const bot = botFixture();
+	const health = new RuntimeHealth();
+	const old = loadConfig();
+	saveConfig({ botName: "Iris", isConfigured: true });
+	const awake = spyOn(state, "isSleepingHour").mockReturnValue(false);
+	const now = Math.floor(Date.now() / 1000);
+	const first = groupUpdate(6201, 200, "@test_bot ¿qué llevamos?", now - 7200);
+	Object.assign(first.message, {
+		entities: [{ type: "mention", offset: 0, length: 9 }],
+	});
+	const store = new UpdateInbox(bot.botInfo.id);
+	store.admit([first], () => true);
+	store.close();
+	const second = groupUpdate(6202, 300, "Yo llevo fruta", now - 6800);
+	Object.assign(second.message, {
+		reply_to_message: first.message,
+		message_thread_id: first.message.message_id,
+	});
+	const sticker = groupUpdate(6203, 200, "", now - 6700);
+	Object.assign(sticker.message, {
+		text: undefined,
+		sticker: { file_id: "sticker" },
+	});
+	const last = groupUpdate(6204, 200, "¿Sigues por aquí?", now - 60);
+	const pages = [
+		[first, second, sticker],
+		[last, groupUpdate(6205, 300, "Live", now + 5)],
+		[groupUpdate(6206, 200, "Next", now + 6)],
+	];
+	const ready = Promise.withResolvers<void>();
+	const sends: string[] = [];
+	const events: number[] = [];
+	const errors: unknown[] = [];
+	const prompts: string[] = [];
+	const transcripts: string[] = [];
+	bot.api.config.use(async (_previous, method, payload, signal) => {
+		if (method === "sendMessage") {
+			sends.push((payload as { text: string }).text);
+			return { ok: true, result: { message_id: 6210 } } as never;
+		}
+		if (method === "sendChatAction") return { ok: true, result: true } as never;
+		if (method !== "getUpdates") throw new Error("Unexpected network call");
+		const page = pages.shift();
+		if (page) return { ok: true, result: page } as never;
+		ready.resolve();
+		return new Promise((resolve) => {
+			const finish = () => resolve({ ok: true, result: [] } as never);
+			if (signal?.aborted) finish();
+			else signal?.addEventListener("abort", finish, { once: true });
+		});
+	});
+	registerUpdateProcessing(bot, health);
+	bot.catch((error) => {
+		errors.push(error.error);
+	});
+	bot.on("message:text", async (ctx) => {
+		events.push(ctx.update.update_id);
+		const backlog = telegramBacklog(ctx);
+		if (!backlog) return;
+		await handleTelegramBacklog(ctx, backlog, {
+			...defaultConversationDependencies,
+			getGroupReplyFallback: undefined,
+			assemble: async () => "Group",
+			generate: async (system, messages) => {
+				prompts.push(system);
+				transcripts.push(messages.at(-1)?.content ?? "");
+				return "[REACT:👍] [TTS]Aquí estoy.[/TTS] Lleven agua para acompañar la fruta.";
+			},
+			commitments: async () => {
+				throw new Error("Unexpected agenda change");
+			},
+		});
+	});
+	const runner = startBotRunner(bot, health, telegramBurstKey);
+	try {
+		await withDeadline("poll pages", 3000, () => ready.promise);
+	} finally {
+		await runner.stop();
+		awake.mockRestore();
+		saveConfig(old);
+	}
+	expect(errors).toEqual([]);
+	expect(events).toEqual([6204, 6205, 6206]);
+	expect(prompts).toHaveLength(1);
+	expect(prompts[0]).toContain("one short, natural text reply");
+	expect(JSON.parse(transcripts[0] ?? "[]")).toMatchObject([
+		{ speaker: "Ada", text: first.message.text, mention: "tag" },
+		{
+			speaker: "Sol",
+			text: second.message.text,
+			replyContext: { speaker: "Ada", text: first.message.text },
+		},
+		{ speaker: "Ada", text: last.message.text, mention: "none" },
+	]);
+	expect(sends).toEqual(["Aquí estoy. Lleven agua para acompañar la fruta."]);
+	const saved = await loadSensory(-101);
+	expect(
+		saved.messages.slice(-4).map((m) => [m.role, m.userId, m.userText]),
+	).toEqual([
+		["user", 200, first.message.text],
+		["user", 300, second.message.text],
+		["user", 200, last.message.text],
+		["model", undefined, undefined],
+	]);
+	expect(saved.messages.at(-4)?.timestamp).toBe(first.message.date * 1000);
+	const reopened = new UpdateInbox(bot.botInfo.id);
+	try {
+		expect(reopened.recover(() => true).pending).toEqual([]);
+		expect(reopened.startBatch([first, second, sticker, last])).toEqual([]);
+	} finally {
+		reopened.close();
+	}
+});
+
+test("catch-up respects chat, thread, command, forward and media boundaries", () => {
+	const bot = botFixture();
+	const old = loadConfig();
+	saveConfig({ botName: "Iris", isConfigured: true });
+	try {
+		const original = groupUpdate(6301, 200, "Hola", 100);
+		const key = (fields: object) =>
+			telegramBurstKey(
+				new Context(
+					{ ...original, message: { ...original.message, ...fields } },
+					bot.api,
+					bot.botInfo,
+				),
+				200,
+			);
+		expect(key({})?.backlog).toBe(true);
+		expect(key({ date: 200 })?.backlog).toBeUndefined();
+		expect(
+			key({ chat: { type: "private", id: 100 } })?.backlog,
+		).toBeUndefined();
+		expect(key({ message_thread_id: 1 })?.key).not.toBe(
+			key({ message_thread_id: 2 })?.key,
+		);
+		expect(
+			key({
+				text: "/off",
+				entities: [{ type: "bot_command", length: 4, offset: 0 }],
+			}),
+		).toBeUndefined();
+		expect(
+			key({
+				message_thread_id: 3,
+				is_topic_message: true,
+				reply_to_message: { message_id: 3 },
+			})?.key,
+		).not.toBe(key({})?.key);
+		expect(key({ forward_origin: { type: "hidden_user" } })).toBeUndefined();
+		expect(key({ text: "https://example.org/" })).toBeUndefined();
+		expect(key({ reply_to_message: { photo: [] } })).toBeUndefined();
+		expect(
+			key({ text: undefined, voice: { duration: 5 } })?.backlog,
+		).toBeUndefined();
 	} finally {
 		saveConfig(old);
 	}
