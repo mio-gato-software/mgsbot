@@ -1,3 +1,4 @@
+import { hasAnyAiKey } from "./src/ai/platform.ts";
 import { browserProvider } from "./src/browser-config.ts";
 import { log } from "./src/logger.ts";
 import {
@@ -45,6 +46,7 @@ Usage:
   ./mgsbot                       Start the bot
   ./mgsbot --channel console     Start a local text client with isolated memory
   ./mgsbot --channel whatsapp    Start the private text webhook on loopback
+  ./mgsbot --show-providers      Check AI settings offline and show selected providers
   ./mgsbot --setup               Run the web setup wizard for .env
   ./mgsbot --init-profile        Create memory/bot_profile.json for manual personality setup
   ./mgsbot --init-profile --force  Overwrite memory/bot_profile.json with a fresh template
@@ -125,6 +127,19 @@ if (initProfile || showProfile || syncProfile || initRules || showRules) {
 	process.exit(0);
 }
 
+if (process.argv.includes("--show-providers")) {
+	const { errors, warnings } = validateProviderConfiguration();
+	for (const warning of findEnvCaseMismatches(Object.keys(parseEnvFile())))
+		console.warn(warning);
+	if (errors.length) {
+		for (const error of errors) console.error(error);
+		process.exit(1);
+	}
+	for (const line of formatProviderStartupSummary()) console.log(line);
+	for (const warning of warnings) console.warn(warning);
+	process.exit(0);
+}
+
 requireImageRuntime();
 
 // --- Setup wizard check (before any bot imports that need env vars) ---
@@ -132,14 +147,12 @@ requireImageRuntime();
 const forceSetup = process.argv.includes("--setup");
 const needsSetup =
 	forceSetup ||
-	(channel === "telegram" &&
-		(!process.env.BOT_TOKEN ||
-			(!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY)));
+	(channel === "telegram" && (!process.env.BOT_TOKEN || !hasAnyAiKey()));
 
 if (needsSetup) {
 	if (!forceSetup && !process.stdin.isTTY) {
 		console.error(
-			"Set BOT_TOKEN and OPENAI_API_KEY or GOOGLE_API_KEY before starting a headless instance.",
+			"Set BOT_TOKEN and a chat provider key before starting a headless instance.",
 		);
 		process.exit(1);
 	}
@@ -150,9 +163,9 @@ if (needsSetup) {
 }
 
 const { isBrowserbaseEnabled } = await import("./src/web-content.ts");
-if (!process.env.GOOGLE_API_KEY && !process.env.OPENAI_API_KEY) {
+if (!hasAnyAiKey()) {
 	throw new Error(
-		"Set OPENAI_API_KEY or GOOGLE_API_KEY. OpenAI alone is enough for most features.",
+		"Set a chat provider key such as DEEPSEEK_API_KEY, OPENAI_API_KEY or GOOGLE_API_KEY.",
 	);
 }
 

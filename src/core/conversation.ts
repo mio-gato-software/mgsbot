@@ -61,6 +61,7 @@ import { assembleSystemPrompt } from "../prompt/assemble.ts";
 import { buildPromptContext } from "../prompt/context.ts";
 import { buildMessages } from "../prompt/history.ts";
 import { capabilities, isSimpleAssistantMode } from "../prompt/modes.ts";
+import { resolveImageProviderName } from "../provider-options.ts";
 import { getChatProviderInfo } from "../providers/index.ts";
 import type { ChatMessage, MediaAttachment } from "../providers/types.ts";
 import { ResearchFailure, researchFailureNotice } from "../research-failure.ts";
@@ -268,6 +269,8 @@ export async function processConversation(
 		if (options.groupQuestion) userImagePath = undefined;
 		if (incomingImage && !incomingImage.dimensions && userImagePath)
 			incomingImage.dimensions = await readImageDimensions(userImagePath);
+		const canGenerateImages =
+			delivery.capabilities.images && resolveImageProviderName() !== null;
 		const { buffer, allowPhotoRequest, shouldGenImage } = await (
 			dependencies.prepareTurn ?? prepareTurn
 		)(
@@ -279,7 +282,7 @@ export async function processConversation(
 				groupQuestion: options.groupQuestion,
 				group: ctx.group,
 				proactive: delivery.capabilities.proactive,
-				images: delivery.capabilities.images,
+				images: canGenerateImages,
 			},
 			incomingImage,
 		);
@@ -367,7 +370,7 @@ export async function processConversation(
 				chatId,
 				messages: buffer.messages,
 				agenda: capabilities.agenda && delivery.capabilities.scheduled,
-				supportsImages: delivery.capabilities.images,
+				supportsImages: canGenerateImages,
 				referenceImage: layoutReference && {
 					size: imageSize,
 					description: botReplyImage ? undefined : description?.slice(0, 1200),
@@ -384,6 +387,7 @@ export async function processConversation(
 		);
 		const { context: commitmentContext, reviewDraft } = agenda;
 		const lastSelfie =
+			canGenerateImages &&
 			!isSimpleAssistantMode &&
 			!options.groupQuestion &&
 			!options.groupBacklog &&
@@ -537,7 +541,7 @@ export async function processConversation(
 			if (reviewDraft && !deferred) {
 				const plan = parseResponse(responseText, {
 					allowImages: shouldGenImage || allowPhotoRequest,
-					allowImageEdits: !!userImagePath,
+					allowImageEdits: canGenerateImages && !!userImagePath,
 					allowSpeech: false,
 				});
 				// Having a report to check does not mean this turn requested it.
@@ -585,7 +589,7 @@ export async function processConversation(
 			allowPhotoRequest,
 			buffer,
 			isGroup: ctx.group,
-			userImagePath,
+			userImagePath: canGenerateImages ? userImagePath : undefined,
 			chatAction: typing,
 		});
 		if (result?.sent) deliveredReportId = agenda.executedTask?.id;

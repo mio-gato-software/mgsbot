@@ -37,6 +37,7 @@ export interface PromptContext {
 	identities?: IdentityStore;
 	currentSpeaker?: PromptSpeaker;
 	groupParticipants?: PromptSpeaker[];
+	imageGenerationAvailable?: boolean;
 	channel?: import("../contracts/messaging.ts").ChannelCapabilities;
 	mentionType?: MentionType;
 	groupAutoReply: boolean;

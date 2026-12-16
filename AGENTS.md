@@ -14,7 +14,7 @@ When touching an existing heuristic decision path, replace it with model-based i
 
 ## Project Overview
 
-MGS Bot runs a shared conversation engine on **Bun** with pluggable chat and support providers. Telegram (**grammY**) is the default client. See [Messaging clients](docs/messaging.md) for the console and WhatsApp adapters. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. OpenAI alone (`OPENAI_API_KEY`, default chat model `gpt-6.2-sol`) covers most AI functionality; Gemini remains optional.
+MGS Bot runs a shared conversation engine on **Bun** with pluggable chat and support providers. Telegram (**grammY**) is the default client. See [Messaging clients](docs/messaging.md) for the console and WhatsApp adapters. It features a multi-tier memory system (semantic facts, episodes, sensory buffer, relationships, monthly chapters), vector embeddings for semantic search, an emergent personality system, proactive follow-ups and check-ins, and responds naturally to text, `.txt` attachments, voice notes, audio files, photos/images, PDFs, and YouTube links. It can also generate images of its character, respond with TTS voice notes, and query public information and weather through a shared provider-independent lookup flow. A single chat provider can run the bot. Check enabled features offline with `bun run start --show-providers`.
 
 ## Commands
 
@@ -129,15 +129,17 @@ src/
   utils.ts                   ← atomicWriteFile(), withRetry(), env file parsing, misc helpers
   ai/
     typed-classifier.ts      ← Shared classification questions and confidence gates
+    deepseek-classifier.ts   ← Flash JSON transport for typed classifiers
     decisions-classifier.ts  ← OpenAI Decision API transport for typed classifiers
     typesafe-classifier.ts   ← Optional TypeSafe/Jev transport for typed classifiers
-    core.ts                  ← generateResponse() + background work (Gemini, OpenAI or fal)
+    core.ts                  ← generateResponse() + background work through the selected adapter
     google-client.ts         ← Gemini SDK client with operation cancellation and application-owned retries
+    catalog.ts               ← Chat credentials, default models and platform priority
     platform.ts              ← AI_PLATFORM + independent support-axis model/provider resolution
     classifiers.ts           ← Lightweight LLM classifiers (routing decisions)
     evaluation.ts            ← Background memory evaluation: semantic facts, personality signals, follow-ups
     vision.ts                ← Image description, YouTube analysis
-    documents.ts             ← PDF analysis via Gemini or OpenAI
+    documents.ts             ← PDF analysis via OpenAI, Gemini, DeepSeek, fal, Anthropic or OpenRouter
   prompt/
     pipeline.ts              ← Section pipeline: ordered, mode-aware prompt assembly
     assemble.ts              ← assembleSystemPrompt() entry point
@@ -178,7 +180,7 @@ src/
     openai.ts                ← OpenAI provider implementation (OpenAI SDK, Responses API)
     deepseek.ts              ← DeepSeek provider implementation (OpenAI SDK)
     fal.ts                   ← fal.ai provider implementation
-  stt/                       ← Speech-to-text providers: gemini, openai, fal, lemonfox (+ index factory)
+  stt/                       ← Speech-to-text providers: openai, gemini, deepseek, fal, lemonfox (+ index factory)
   image/                     ← Image generation providers: gemini, openai, fal (+ index factory)
   tts/                       ← Text-to-speech providers: cartesia, elevenlabs, inworld, lemonfox, openai, fal (+ index factory)
 scripts/                     ← One-off maintenance utilities: migrate-memory, reembed-memory, merge-person-facts
@@ -217,14 +219,19 @@ The application runs one channel account per process. Keep transport SDKs inside
 
 `generateResponse()` delegates to a pluggable chat provider selected by `CHAT_PROVIDER` env var, defaulting through `AI_PLATFORM`. The provider is a cached singleton implementing the `ChatProvider` interface. Available chat providers: `gemini`, `openrouter`, `anthropic`, `azure`, `alibaba`, `fireworks`, `openai`, `deepseek`, and `fal`. The provider can be switched at runtime via the `/provider` Telegram command (DM only, owner only).
 
-There are four independent provider axes:
+Each feature has an independent provider setting.
 
 | Axis | Env var | Controls | Default / fallback |
 | --- | --- | --- | --- |
-| Chat | `CHAT_PROVIDER` | Main conversation replies and `/provider` runtime switching | From `AI_PLATFORM`; auto-selects Gemini with a Google key, otherwise OpenAI |
-| Speech-to-text | `STT_PROVIDER` | Voice/audio transcription | platform key -> `fal` -> `lemonfox` |
-| Text-to-speech | `TTS_PROVIDER` | `[TTS]...[/TTS]` and random voice replies | `elevenlabs` -> `inworld` -> `lemonfox` -> `openai`; Cartesia and fal only when explicit |
-| Images | `IMAGE_PROVIDER` + model env | Character image generation/editing | `openai` or `gemini` from `AI_PLATFORM`; fal defaults to `nano-banana-pro` |
+| Chat | `CHAT_PROVIDER` | Main conversation replies and `/provider` runtime switching | From `AI_PLATFORM`; first configured entry in `src/ai/catalog.ts` |
+| Speech-to-text | `STT_PROVIDER` | Voice/audio transcription | Platform, then remaining available STT providers |
+| Text-to-speech | `TTS_PROVIDER` | `[TTS]...[/TTS]` and random voice replies | `openai` -> `elevenlabs` -> `inworld` -> `lemonfox` -> `fal` -> `cartesia` |
+| Images | `IMAGE_PROVIDER` + model env | Character image generation/editing | First available among platform, OpenAI, Gemini or fal |
+| Vision | `VISION_PROVIDER` | Photo analysis | Inline when supported unless a different provider or vision model is selected |
+| Documents | `DOCUMENT_PROVIDER` | PDF analysis | Platform |
+| Embeddings | `EMBEDDING_PROVIDER` | Semantic search | Gemini or OpenAI when available |
+| Background | `BACKGROUND_PROVIDER` | Extraction and planning | Platform, with optional fal override |
+| Decisions | `CLASSIFIER_PROVIDER` | Intent and routing | Flash on DeepSeek, otherwise Decisions when available or the platform classifier |
 
 `/provider` only changes the chat axis. It does not change transcription, voice replies, image generation, embeddings, YouTube analysis, or fallback image analysis. Background memory work is pinned to `BACKGROUND_MODEL` on `BACKGROUND_PROVIDER` (defaults to `AI_PLATFORM`; also accepts `fal`, defaulting to `openai/gpt-6-luna` through `FAL_API_KEY`). Set `BACKGROUND_FALLBACK_TO_CHAT=false` to prevent failures from invoking the chat model so the chat model choice doesn't multiply background costs.
 
@@ -302,7 +309,7 @@ Proactive check-in feature (`src/check-ins.ts`), enabled via `ENABLE_CHECK_INS=t
 
 Three setup paths:
 
-- **Env wizard** (`src/wizard.ts`): browser-based form for `.env` credentials. Runs on `--setup` or when `BOT_TOKEN` or both AI keys are missing. Writes `.env` atomically, preserving unmanaged keys.
+- **Env wizard** (`src/wizard.ts`): browser-based form for `.env` credentials. Runs on `--setup` or when `BOT_TOKEN` or all platform keys are missing. Writes `.env` atomically, preserving unmanaged keys.
 - **In-chat setup** (`src/setup.ts` + `src/config.ts`): first-run conversation asks for bot name, birth year, gender, personality description. Saves to `memory/bot_config.json`. Bot won't respond normally until setup completes.
 - **Headless profile/rules** (`src/config.ts` + `src/bot-rules.ts`): `profile:init`/`profile:sync` manage `memory/bot_profile.json` (overrides chat setup); `rules:init` manages `memory/bot_rules.json` for behavior/style rules.
 - Migration: if legacy `memory/permanent.md` exists but config doesn't, it is auto-migrated into `bot_config.json`.
@@ -333,32 +340,32 @@ Bot sleeps 11:30 PM – 6:00 AM in `BOT_TIMEZONE` (default America/Santo_Domingo
 Requires a `.env` file (see `.env.sample`). Key variables:
 
 - `BOT_TOKEN` (required): Telegram bot token
-- `CHAT_PROVIDER`: `gemini` or `openai` by available key, plus `openrouter`, `anthropic`, `azure`, `alibaba`, `fireworks`, `deepseek`, or `fal`
-- `AI_PLATFORM`: Default for chat + support axes (`gemini` or `openai`). Auto-selects `openai` when only `OPENAI_API_KEY` is set.
+- `CHAT_PROVIDER` defaults to the platform and also supports `openrouter`, `anthropic`, `azure`, `alibaba`, `fireworks` and `fal`
+- `AI_PLATFORM` defaults to the first available key in `src/ai/catalog.ts` order. Each feature has its own provider setting.
 - `OPENAI_API_KEY`: Enough on its own for most features. Default chat model is `gpt-6.2-sol`.
-- `GOOGLE_API_KEY`: Optional if OpenAI is set. Still required for Gemini chat/support and YouTube analysis.
+- `GOOGLE_API_KEY`: Optional with OpenAI or DeepSeek. Still required for Gemini chat/support and YouTube analysis.
 - `GEMINI_MODEL`: Gemini chat model (default: `gemini-3.6-flash`)
-- `BACKGROUND_MODEL`: Pinned model for background memory work — fact extraction, narrative updates, janitor (defaults to `gpt-6-luna` or `gemini-3.6-flash` from `BACKGROUND_PROVIDER`)
-- `CLASSIFIER_PROVIDER` defaults to OpenAI Decision API (`openai-decisions`, `gpt-6-luna`) with `OPENAI_API_KEY`. Use `typesafe` to select Jev or `openai`, `gemini`, or `fal` to select a text classifier. Set `openai-decisions` or remove the selector when migrating an explicit Jev configuration. Unavailable or invalid typed results use the existing text classifier (`AI_PLATFORM`, `CLASSIFIER_MODEL`) or the task-specific model fallback. In groups, Luna rechecks low-confidence decisions, silence on self-replies, and continuations with no prior bot reply. The second model can confirm a direct call or an actual continuation.
+- `BACKGROUND_MODEL`: Pinned model for background memory work — fact extraction, narrative updates, janitor (defaults to `gpt-6-luna`, `deepseek-flash` or `gemini-3.6-flash` from `BACKGROUND_PROVIDER`)
+- `CLASSIFIER_PROVIDER` defaults to Flash on the DeepSeek platform. Otherwise it defaults to OpenAI Decision API (`openai-decisions`, `gpt-6-luna`) with `OPENAI_API_KEY`. Use `typesafe` to select Jev or another chat provider to select its classifier. Set `openai-decisions` or remove the selector when migrating an explicit Jev configuration. Unavailable or invalid typed results use the existing text classifier (`AI_PLATFORM`, `CLASSIFIER_MODEL`) or the task-specific model fallback. With OpenAI Decisions, Luna rechecks low-confidence decisions, silence on self-replies, and continuations with no prior bot reply. The second model can confirm a direct call or an actual continuation.
 - For group turns directed at the bot, text-only prompts can use the configured background model when the chat model times out or is temporarily unavailable. Recovery requires a credentialed model distinct from the primary. When recovery is available, primary generation has a 30-second deadline per step. The backup receives the same prompt, including any lookup evidence.
 - `TYPESAFE_API_KEY` and `TYPESAFE_MODEL` provide optional credentials and a model override for `CLASSIFIER_PROVIDER=typesafe` (default `jev-1.13.0`).
-- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL`: Required if using OpenRouter (default model: `anthropic/claude-3.5-sonnet`)
+- `OPENROUTER_API_KEY` / `OPENROUTER_MODEL`: Required if using OpenRouter (default model: `anthropic/claude-sonnet-4.6`)
 - `OPENROUTER_HTTP_REFERER` / `OPENROUTER_TITLE`: Optional attribution headers for OpenRouter requests
-- `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`: Required if using Anthropic (default model: `claude-sonnet-4-5-20250929`)
+- `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL`: Required if using Anthropic (default model: `claude-sonnet-4-6`)
 - `AZURE_API_KEY` / `AZURE_ENDPOINT` / `AZURE_MODEL`: Required if using Azure (default model: `Kimi-K2.5`)
 - `DASHSCOPE_API_KEY` / `DASHSCOPE_MODEL`: Required if using Alibaba (default model: `qwen3.5-plus`)
-- `FIREWORKS_API_KEY` / `FIREWORKS_MODEL`: Required if using Fireworks (default model: `accounts/fireworks/models/glm-5`)
+- `FIREWORKS_API_KEY` / `FIREWORKS_MODEL`: Required if using Fireworks (default model: `accounts/fireworks/models/glm-5p3-flash`)
 - `OPENAI_MODEL`: OpenAI chat model (default: `gpt-6.2-sol`)
 - `OPENAI_IMAGE_MODEL` / `GEMINI_IMAGE_MODEL`: Independent image-generation models
-- `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`: Required if using DeepSeek (default model: `deepseek-v4-pro`)
-- `FAL_API_KEY` / `FAL_MODEL`: Required if using fal.ai chat (default model: `google/gemini-2.5-pro`)
+- `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`: DeepSeek Flash (`deepseek-flash`) covers chat, structured decisions, background work, photos, PDFs and short voice transcription. DeepSeek alone uses text and participant recall without rewriting existing vectors.
+- `FAL_API_KEY` / `FAL_MODEL`: Required if using fal.ai chat (default model: `google/gemini-3.6-flash`)
 - `ALLOWED_GROUP_ID` / `OWNER_USER_ID`: Access control
 - `LEMON_FOX_API_KEY`: For TTS voice responses (if `TTS_PROVIDER=lemonfox`) and audio transcription (STT)
 - `CARTESIA_API_KEY` / `CARTESIA_VOICE_ID`: Required for Cartesia TTS; `CARTESIA_MODEL` defaults to `sonic-3.6` and `CARTESIA_LANGUAGE` is optional
 - `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID`: For ElevenLabs TTS voice responses (default voice ID if not set)
 - `INWORLD_API_KEY` / `INWORLD_VOICE_ID`: For Inworld TTS voice responses
-- `TTS_PROVIDER`: `cartesia`, `elevenlabs`, `inworld`, `lemonfox`, `openai`, or `fal`. When unset, auto-detects in order: elevenlabs -> inworld -> lemonfox -> openai; Cartesia and fal require explicit selection
-- `STT_PROVIDER`: `gemini`, `openai`, `fal`, or `lemonfox`. When unset, prefers the AI platform key, then fal, then lemonfox
+- `TTS_PROVIDER`: `cartesia`, `elevenlabs`, `inworld`, `lemonfox`, `openai`, or `fal`. When unset, auto-detects in order: openai -> elevenlabs -> inworld -> lemonfox -> fal -> cartesia
+- `STT_PROVIDER`: `openai`, `gemini`, `deepseek`, `fal`, or `lemonfox`. When unset, prefers the platform, then remaining configured providers in the listed order
 - `ENABLE_GROUP_VOICE_CONTEXT`: Set `false` to stop transcribing passive group voice notes; direct voice replies/mentions still transcribe
 - `GROUP_PASSIVE_VOICE_MAX_SECONDS`: Maximum duration for passive group voice-note transcription (default: `120`)
 - `GROUP_PASSIVE_VOICE_TRANSCRIPT_MAX_CHARS`: Maximum transcript characters stored for passive group voice context (default: `1200`)

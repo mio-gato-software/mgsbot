@@ -180,7 +180,10 @@ export async function reembedStaleMemory(options?: {
 	const configPath = paths.configPath ?? EMBEDDING_CONFIG_PATH;
 	const embed = options?.embed ?? generateEmbedding;
 
-	if (!options?.force && !autoReembedEnabled()) {
+	if (
+		current.provider === "none" ||
+		(!options?.force && !autoReembedEnabled())
+	) {
 		return {
 			ran: false,
 			reason: "disabled",

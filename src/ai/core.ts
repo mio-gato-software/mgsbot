@@ -9,8 +9,13 @@ import {
 	withDeadline,
 } from "../operation-deadline.ts";
 import { FalChatProvider } from "../providers/fal.ts";
-import { type ChatMessage, createChatProvider } from "../providers/index.ts";
+import {
+	buildChatProvider,
+	type ChatMessage,
+	createChatProvider,
+} from "../providers/index.ts";
 import { withRetry } from "../utils.ts";
+import { createDeepSeekClient, deepSeekCompletion } from "./deepseek-client.ts";
 import { createGoogleClient } from "./google-client.ts";
 import {
 	cacheableText,
@@ -18,6 +23,7 @@ import {
 	openaiReasoningConfig,
 } from "./openai-client.ts";
 import {
+	requiredProviderSettings,
 	resolveBackgroundModel,
 	resolveBackgroundProvider,
 	resolveOpenAIBackgroundReasoningEffort,
@@ -134,6 +140,23 @@ async function generateOpenAIBackgroundResponse(
 	};
 }
 
+async function generateDeepSeekBackgroundResponse(
+	system: string,
+	messages: ChatMessage[],
+	options: BackgroundOptions,
+): Promise<BackgroundResult> {
+	const response = await deepSeekCompletion(
+		createDeepSeekClient(),
+		system,
+		messages,
+		{ thinking: options.reasoning, timeout: BACKGROUND_TIMEOUT_MS },
+	);
+	return {
+		text: response.choices[0]?.message.content ?? "",
+		usage: providerUsage(response),
+	};
+}
+
 export async function generateBackgroundResponse(
 	systemPrompt: string,
 	messages: ChatMessage[],
@@ -181,33 +204,52 @@ async function generateBackgroundWithinDeadline(
 		systemPrompt.length +
 		messages.reduce((sum, message) => sum + message.content.length, 0);
 
+	// Dedicated transports expose raw usage. Other adapters own retries and
+	// report usage through the same context as their chat calls.
+	function backgroundRequest(): (() => Promise<BackgroundResult>) | undefined {
+		switch (provider) {
+			case "deepseek":
+				return () =>
+					generateDeepSeekBackgroundResponse(systemPrompt, messages, options);
+			case "fal":
+				return () =>
+					new FalChatProvider(
+						model,
+						"BACKGROUND_PROVIDER=fal",
+						options.reasoning ?? false,
+						BACKGROUND_TIMEOUT_MS,
+					).generateResponseWithUsage(systemPrompt, messages);
+			case "openai":
+				return () =>
+					generateOpenAIBackgroundResponse(
+						systemPrompt,
+						messages,
+						model,
+						options,
+					);
+			case "gemini":
+				return () =>
+					generateGeminiBackgroundResponse(systemPrompt, messages, model);
+		}
+	}
 	if (supportProviderHasKey(provider)) {
 		try {
+			const dedicated = backgroundRequest();
+			if (!dedicated) {
+				const adapter = buildChatProvider(provider, model);
+				const text = await withUsageContext({ operation, inputChars }, () =>
+					adapter.generateResponse(systemPrompt, messages),
+				);
+				return { text, model: `${adapter.name}:${model}` };
+			}
+
 			let attempt = 0;
 			const result = await withRetry(
 				async () => {
 					attempt++;
 					const start = Date.now();
 					try {
-						const result = await (provider === "fal"
-							? new FalChatProvider(
-									model,
-									"BACKGROUND_PROVIDER=fal",
-									options.reasoning ?? false,
-									BACKGROUND_TIMEOUT_MS,
-								).generateResponseWithUsage(systemPrompt, messages)
-							: provider === "openai"
-								? generateOpenAIBackgroundResponse(
-										systemPrompt,
-										messages,
-										model,
-										options,
-									)
-								: generateGeminiBackgroundResponse(
-										systemPrompt,
-										messages,
-										model,
-									));
+						const result = await dedicated();
 						await recordMemoryUsage({
 							operation,
 							model: `${provider}:${model}`,
@@ -250,12 +292,7 @@ async function generateBackgroundWithinDeadline(
 		);
 	} else if (!warnedBackgroundFallback) {
 		warnedBackgroundFallback = true;
-		const missing =
-			provider === "fal"
-				? "FAL_API_KEY"
-				: provider === "openai"
-					? "OPENAI_API_KEY"
-					: "GOOGLE_API_KEY";
+		const missing = requiredProviderSettings(provider).join(" and ");
 		log.warn(
 			`[background-model] ${missing} not set — background memory work will use the configured chat provider.`,
 		);

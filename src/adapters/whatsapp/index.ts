@@ -209,7 +209,7 @@ export function whatsappRuntime(): ChannelRuntime {
 	const engine = createMgsCore(adapter);
 	return {
 		delivery: engine.delivery,
-		async start(health) {
+		async start(health, onReady) {
 			await engine.start(health);
 			const server = Bun.serve({
 				hostname: "127.0.0.1",
@@ -224,6 +224,7 @@ export function whatsappRuntime(): ChannelRuntime {
 			log.info(
 				`[whatsapp] Listening on loopback port ${server.port} at /webhook`,
 			);
+			onReady?.();
 			return {
 				size: engine.size,
 				task: () => undefined,

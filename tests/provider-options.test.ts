@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	findEnvCaseMismatches,
+	formatAutomaticProviderAlert,
 	formatProviderCommandStatus,
 	formatProviderConfigurationFailure,
 	formatProviderStartupSummary,
@@ -18,8 +19,46 @@ import {
 } from "../src/provider-options.ts";
 
 describe("provider options", () => {
-	test("defaults chat provider to gemini when no keys are set", () => {
-		expect(resolveChatProviderName({})).toBe("gemini");
+	test("the startup alert explains automatic priority without printing credentials or custom settings", () => {
+		const text = formatAutomaticProviderAlert({
+			AI_PLATFORM: "  ",
+			OPENAI_API_KEY: "private-openai",
+			OPENAI_MODEL: "private-model",
+			GOOGLE_API_KEY: "private-google",
+			DEEPSEEK_API_KEY: "private-deepseek",
+			AZURE_API_KEY: "private-incomplete",
+			CHAT_PROVIDER: "DeepSeek",
+		});
+		expect(text).toContain("elegí automáticamente OpenAI");
+		expect(text).toContain("OpenAI → Gemini → DeepSeek");
+		expect(text).toContain("CHAT_PROVIDER=deepseek");
+		expect(text).toContain("AI_PLATFORM=openai");
+		expect(text).toContain("AI_PLATFORM=gemini");
+		expect(text).toContain("AI_PLATFORM=deepseek");
+		expect(text).toContain(".env");
+		expect(text).toContain("reinicia el bot");
+		expect(text).toContain("/provider openai");
+		expect(text).not.toContain("Azure");
+		expect(text).not.toContain("private-");
+	});
+
+	test("the startup alert distinguishes a single key from a platform chosen explicitly", () => {
+		const env = { DEEPSEEK_API_KEY: "example" };
+		const text = formatAutomaticProviderAlert(env);
+		expect(text).toContain("único proveedor");
+		expect(text).toContain("AI_PLATFORM=deepseek");
+		expect(text).toContain("CHAT_PROVIDER=deepseek");
+		expect(
+			formatAutomaticProviderAlert({ ...env, AI_PLATFORM: "deepseek" }),
+		).toBeNull();
+		expect(formatAutomaticProviderAlert({})).toBeNull();
+		expect(formatAutomaticProviderAlert({ FAL_API_KEY: "example" })).toContain(
+			"único proveedor",
+		);
+	});
+
+	test("defaults chat provider to openai when no keys are set", () => {
+		expect(resolveChatProviderName({})).toBe("openai");
 	});
 
 	test("defaults chat provider to openai when only OpenAI is configured", () => {
@@ -159,7 +198,7 @@ describe("provider options", () => {
 		expect(result.warnings.some((w) => w.includes("YouTube"))).toBe(true);
 	});
 
-	test("rejects a setup with neither OpenAI nor Google keys", () => {
+	test("rejects a setup without any chat credential", () => {
 		const result = validateProviderConfiguration({});
 		expect(
 			result.errors.some((error) => error.includes("OPENAI_API_KEY")),
@@ -226,14 +265,14 @@ describe("provider options", () => {
 				GOOGLE_API_KEY: "google",
 				OPENAI_API_KEY: "sk-test",
 			}),
-		).toEqual(["gemini", "openai"]);
+		).toEqual(["openai", "gemini"]);
 		expect(
 			resolveSttProviderOrder({
-				AI_PLATFORM: "openai",
+				AI_PLATFORM: "gemini",
 				GOOGLE_API_KEY: "google",
 				OPENAI_API_KEY: "sk-test",
 			}),
-		).toEqual(["openai", "gemini"]);
+		).toEqual(["gemini", "openai"]);
 	});
 
 	test("startup summary reports platform, embeddings, and background", () => {

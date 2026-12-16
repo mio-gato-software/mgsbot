@@ -2,8 +2,7 @@ import { z } from "zod";
 import { generateBackgroundResponse } from "../ai/core.ts";
 import { parseModelJson } from "../ai/model-json.ts";
 import {
-	resolveGeminiVisionModel,
-	resolveOpenAIVisionModel,
+	resolveVisionModel,
 	resolveVisionProvider,
 	supportProviderHasKey,
 } from "../ai/platform.ts";
@@ -15,8 +14,7 @@ import {
 import { generateImage } from "../image/index.ts";
 import { log } from "../logger.ts";
 import { withDeadline } from "../operation-deadline.ts";
-import { GeminiChatProvider } from "../providers/gemini.ts";
-import { OpenAIChatProvider } from "../providers/openai.ts";
+import { buildChatProvider } from "../providers/index.ts";
 import type { ChatMessage } from "../providers/types.ts";
 import {
 	type ReportImage,
@@ -89,10 +87,7 @@ async function reviewMobileReport(
 ): Promise<LayoutIssue | null> {
 	const provider = resolveVisionProvider();
 	if (!supportProviderHasKey(provider)) return null;
-	const reviewer =
-		provider === "openai"
-			? new OpenAIChatProvider(resolveOpenAIVisionModel())
-			: new GeminiChatProvider(resolveGeminiVisionModel());
+	const reviewer = buildChatProvider(provider, resolveVisionModel());
 	const phone = await new Bun.Image(image)
 		.resize(360, undefined, { withoutEnlargement: true })
 		.png()

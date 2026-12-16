@@ -27,7 +27,7 @@ export function telegramRuntime(): ChannelRuntime {
 	const bot = new Bot(token, { client: { timeoutSeconds: 45 } });
 	return {
 		delivery: telegramDelivery(bot.api),
-		async start(health) {
+		async start(health, onReady) {
 			registerUpdateProcessing(bot, health);
 			registerHandlers(bot);
 			bot.catch((err) => {
@@ -38,7 +38,7 @@ export function telegramRuntime(): ChannelRuntime {
 					`Middleware error: ${errorSummary(err.error)}`,
 				);
 			});
-			return startBotRunner(bot, health, telegramBurstKey);
+			return startBotRunner(bot, health, telegramBurstKey, onReady);
 		},
 	};
 }

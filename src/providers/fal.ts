@@ -28,6 +28,7 @@ interface FalResponse {
 
 export class FalChatProvider implements ChatProvider {
 	readonly name: string = "fal";
+	readonly inlineImages = true;
 	model: string;
 
 	private readonly apiKey: string;
@@ -81,7 +82,20 @@ export class FalChatProvider implements ChatProvider {
 			"messages",
 		);
 
-		const response = await fetch("https://fal.run/openrouter/router", {
+		const images: string[] = [];
+		const pdfs: string[] = [];
+		for (const { role, mediaAttachment } of messages) {
+			if (role !== "user" || !mediaAttachment) continue;
+			const { mimeType, data } = mediaAttachment;
+			(mimeType === "application/pdf" ? pdfs : images).push(
+				`data:${mimeType};base64,${data}`,
+			);
+		}
+		const endpoint =
+			images.length || pdfs.length
+				? "https://fal.run/openrouter/router/vision"
+				: "https://fal.run/openrouter/router";
+		const response = await fetch(endpoint, {
 			method: "POST",
 			headers: {
 				Authorization: `Key ${this.apiKey}`,
@@ -89,6 +103,8 @@ export class FalChatProvider implements ChatProvider {
 			},
 			body: JSON.stringify({
 				model: this.model,
+				...(images.length ? { image_urls: images } : {}),
+				...(pdfs.length ? { pdf_urls: pdfs } : {}),
 				// A malformed surrogate from any upstream preview must not poison the request.
 				system_prompt: systemPrompt.toWellFormed(),
 				prompt: prompt.toWellFormed(),

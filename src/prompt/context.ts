@@ -1,6 +1,7 @@
 import { type BotRules, loadBotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
 import type { IdentityStore } from "../identities.ts";
+import { resolveImageProviderName } from "../provider-options.ts";
 import type {
 	Episode,
 	MemoryChapter,
@@ -64,6 +65,7 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		shouldGenerateImage: input.shouldGenerateImage === true,
 		allowPhotoRequest: input.allowPhotoRequest === true,
 		ttsAvailable: input.ttsAvailable === true,
+		imageGenerationAvailable: resolveImageProviderName() !== null,
 		mode: resolveModeFlags(),
 	};
 }

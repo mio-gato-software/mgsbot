@@ -15,6 +15,7 @@ import type { ChatMessage, ChatProvider } from "./types.ts";
 // OpenAI SDK's Responses API, not the chat-completions HTTP shape.
 export class OpenAIChatProvider implements ChatProvider {
 	readonly name = "openai";
+	readonly inlineImages = true;
 	model: string;
 
 	private readonly client: OpenAI;

@@ -1,7 +1,11 @@
 import { log } from "../logger.ts";
 import { throwIfOperationCancelled } from "../operation-deadline.ts";
-import { resolveSttProviderOrder } from "../provider-options.ts";
+import {
+	resolveSttProviderOrder,
+	type SttProviderName,
+} from "../provider-options.ts";
 import { withRateLimitRetry } from "../utils.ts";
+import { DeepSeekSttProvider } from "./deepseek.ts";
 import { FalSttProvider } from "./fal.ts";
 import { GeminiSttProvider } from "./gemini.ts";
 import { LemonFoxSttProvider } from "./lemonfox.ts";
@@ -10,42 +14,41 @@ import type { SttProvider } from "./types.ts";
 
 export type { SttProvider } from "./types.ts";
 
-let cachedProvider: SttProvider | null = null;
-let resolved = false;
+const providers = {
+	deepseek: DeepSeekSttProvider,
+	fal: FalSttProvider,
+	gemini: GeminiSttProvider,
+	lemonfox: LemonFoxSttProvider,
+	openai: OpenAISttProvider,
+} satisfies Record<SttProviderName, new () => SttProvider>;
+const cache = new Map<SttProviderName, SttProvider>();
 
-function tryBuild(name: string, build: () => SttProvider): SttProvider | null {
-	try {
-		return build();
-	} catch (error) {
-		log.warn(`[stt] Could not initialize ${name}:`, error);
-		return null;
-	}
-}
-
-function createSttProvider(): SttProvider | null {
-	if (resolved) return cachedProvider;
-	resolved = true;
-
-	const order = resolveSttProviderOrder();
-
-	for (const candidate of order) {
-		if (candidate === "fal") {
-			cachedProvider = tryBuild("fal", () => new FalSttProvider());
-		} else if (candidate === "lemonfox") {
-			cachedProvider = tryBuild("lemonfox", () => new LemonFoxSttProvider());
-		} else if (candidate === "openai") {
-			cachedProvider = tryBuild("openai", () => new OpenAISttProvider());
-		} else {
-			cachedProvider = tryBuild("gemini", () => new GeminiSttProvider());
+function createSttProvider(audio?: {
+	mimeType: string;
+	size: number;
+}): SttProvider | null {
+	// Choose before uploading. An explicit setting restricts the list to one
+	// provider and a failed call never forwards the recording to another one.
+	for (const name of resolveSttProviderOrder()) {
+		let provider = cache.get(name);
+		if (!provider) {
+			try {
+				provider = new providers[name]();
+				cache.set(name, provider);
+			} catch (error) {
+				log.warn(`[stt] Could not initialize ${name}:`, error);
+				continue;
+			}
 		}
-		if (cachedProvider) break;
+		if (
+			audio &&
+			provider.accepts &&
+			!provider.accepts(audio.mimeType, audio.size)
+		)
+			continue;
+		return provider;
 	}
-
-	if (cachedProvider) {
-		log.info(`[stt] Using provider: ${cachedProvider.name}`);
-	}
-
-	return cachedProvider;
+	return null;
 }
 
 export function isSttAvailable(): boolean {
@@ -60,9 +63,12 @@ export async function transcribeAudio(
 	filePath: string,
 	mimeType: string,
 ): Promise<string> {
-	const provider = createSttProvider();
+	const provider = createSttProvider({
+		mimeType,
+		size: Bun.file(filePath).size,
+	});
 	if (!provider) {
-		log.error("[stt] No STT provider available");
+		log.error("[stt] No compatible STT provider available");
 		return "[transcription failed]";
 	}
 	try {

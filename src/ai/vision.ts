@@ -11,19 +11,25 @@ import {
 	isTimeoutError,
 	throwIfOperationCancelled,
 } from "../operation-deadline.ts";
-import { createChatProvider } from "../providers/index.ts";
+
+import {
+	buildChatProvider,
+	type ChatProvider,
+	createChatProvider,
+} from "../providers/index.ts";
 import { supportsVision } from "../providers/types.ts";
 import { createGoogleClient } from "./google-client.ts";
-import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
+
 import {
 	hasGoogleApiKey,
 	resolveGeminiVisionModel,
-	resolveOpenAIVisionModel,
+	resolveVisionModel,
 	resolveVisionProvider,
 	resolveYouTubeProvider,
 	supportProviderHasKey,
+	useChatVision,
 } from "./platform.ts";
-import { measuredRetry } from "./provider-usage.ts";
+import { measuredRetry, withUsageContext } from "./provider-usage.ts";
 import { describeImagePrompt } from "./vision-prompt.ts";
 
 export { DESCRIBE_IMAGE_PROMPT, describeImagePrompt } from "./vision-prompt.ts";
@@ -42,98 +48,45 @@ function logTokenUsage(label: string, response: GenerateContentResponse): void {
 	);
 }
 
-async function describeImageWithGemini(
-	base64Data: string,
-	mimeType: string,
-	caption?: string,
-): Promise<string> {
-	const parts: Part[] = [
-		{ inlineData: { mimeType, data: base64Data } },
-		{ text: describeImagePrompt(caption) },
-	];
-	const response = await measuredRetry(
-		`gemini:${resolveGeminiVisionModel()}`,
-		() =>
-			getAI().models.generateContent({
-				model: resolveGeminiVisionModel(),
-				contents: createUserContent(parts),
-			}),
-		"vision",
-	);
-	logTokenUsage("describeImage", response);
-	return response.text ?? "[image description failed]";
-}
-
-async function describeImageWithOpenAI(
-	base64Data: string,
-	mimeType: string,
-	caption?: string,
-): Promise<string> {
-	const response = await measuredRetry(
-		`openai:${resolveOpenAIVisionModel()}`,
-		() =>
-			getOpenAIClient().responses.create({
-				model: resolveOpenAIVisionModel(),
-				input: [
-					{
-						role: "user",
-						content: [
-							{ type: "input_text", text: describeImagePrompt(caption) },
-							{
-								type: "input_image",
-								image_url: `data:${mimeType};base64,${base64Data}`,
-								detail: "auto",
-							},
-						],
-					},
-				],
-				...openaiReasoningConfig(resolveOpenAIVisionModel()),
-			}),
-		"vision",
-	);
-	return response.output_text ?? "[image description failed]";
-}
-
 export async function describeImage(
 	filePath: string,
 	mimeType: string,
 	caption?: string,
 ): Promise<string> {
 	try {
-		const base64Data = await readFile(filePath, {
+		const data = await readFile(filePath, {
 			encoding: "base64",
 			signal: currentOperationSignal(),
 		});
-
-		const provider = createChatProvider();
-		if (supportsVision(provider)) {
-			log.debug(
-				`[describeImage] Using provider: ${provider.name} (${provider.model})`,
+		const chat = createChatProvider();
+		const selected = resolveVisionProvider();
+		const model = resolveVisionModel();
+		const describe = (provider: ChatProvider) =>
+			withUsageContext({ operation: "vision" }, () =>
+				supportsVision(provider)
+					? provider.describeImage(data, mimeType, caption)
+					: provider.generateResponse("", [
+							{
+								role: "user",
+								content: describeImagePrompt(caption),
+								mediaAttachment: { data, mimeType },
+							},
+						]),
 			);
+		if (useChatVision(chat) && (supportsVision(chat) || chat.inlineImages)) {
 			try {
-				return await provider.describeImage(base64Data, mimeType, caption);
+				return await describe(chat);
 			} catch (error) {
 				throwIfOperationCancelled(error);
-				log.error(
-					`[describeImage] Provider ${provider.name} failed, falling back to configured vision provider:`,
-					error,
+				if (chat.name === selected && chat.model === model) throw error;
+				log.warn(
+					"[describeImage] Trying configured vision provider after chat vision failure",
 				);
 			}
 		}
-
-		const visionProvider = resolveVisionProvider();
-		if (supportProviderHasKey(visionProvider)) {
-			log.debug(`[describeImage] Using ${visionProvider}, mimeType:`, mimeType);
-			const text =
-				visionProvider === "openai"
-					? await describeImageWithOpenAI(base64Data, mimeType, caption)
-					: await describeImageWithGemini(base64Data, mimeType, caption);
-
-			return text;
-		}
-
-		log.error("[describeImage] No vision provider available");
-		return "[image description failed]";
+		if (!supportProviderHasKey(selected))
+			throw new Error("No vision provider available");
+		return await describe(buildChatProvider(selected, model));
 	} catch (error) {
 		throwIfOperationCancelled(error);
 		log.error("[describeImage] Error:", error);

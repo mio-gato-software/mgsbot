@@ -1,94 +1,50 @@
-import OpenAI from "openai";
+import {
+	createDeepSeekClient,
+	deepSeekCompletion,
+} from "../ai/deepseek-client.ts";
 import { measuredRetry } from "../ai/provider-usage.ts";
-import { log } from "../logger.ts";
-import { CHAT_TIMEOUT_MS, operationFetch } from "../operation-deadline.ts";
-import { resolveChatModel } from "../provider-options.ts";
+import { describeImagePrompt } from "../ai/vision-prompt.ts";
+import { isDeepSeekFlash, resolveChatModel } from "../provider-options.ts";
 import type { ChatMessage, ChatProvider } from "./types.ts";
 
-interface DeepSeekMessage {
-	role: "system" | "user" | "assistant";
-	content: string;
-}
-
-// DeepSeek extends the OpenAI wire format with a `thinking` field the SDK does not model.
-type DeepSeekChatCompletionRequest =
-	OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming & {
-		thinking: {
-			type: "enabled";
-		};
-	};
-
-// Deliberately not extending OpenAiCompatibleChatProvider: this uses the
-// OpenAI SDK client to send DeepSeek's thinking/reasoning_effort body.
 export class DeepSeekChatProvider implements ChatProvider {
 	readonly name = "deepseek";
-	model: string;
-
-	private readonly client: OpenAI;
-
-	constructor(model?: string) {
-		const apiKey = process.env.DEEPSEEK_API_KEY;
-		if (!apiKey) {
-			throw new Error(
-				"DEEPSEEK_API_KEY is required when CHAT_PROVIDER=deepseek",
-			);
-		}
-		this.client = new OpenAI({
-			baseURL: "https://api.deepseek.com",
-			apiKey,
-			timeout: CHAT_TIMEOUT_MS,
-			maxRetries: 0,
-			fetch: operationFetch,
-		});
-		this.model = model ?? resolveChatModel("deepseek");
+	readonly inlineImages = true;
+	private readonly client = createDeepSeekClient();
+	constructor(public model = resolveChatModel("deepseek")) {
+		if (!isDeepSeekFlash(model))
+			throw new Error("Select deepseek-flash for DeepSeek chat.");
 	}
-
+	async describeImage(data: string, mimeType: string, caption?: string) {
+		const response = await measuredRetry(
+			`${this.name}:${this.model}`,
+			() =>
+				deepSeekCompletion(
+					this.client,
+					"",
+					[
+						{
+							role: "user",
+							content: describeImagePrompt(caption),
+							mediaAttachment: { data, mimeType },
+						},
+					],
+					{ model: this.model },
+				),
+			"vision",
+		);
+		return response.choices[0]?.message.content || "[image description failed]";
+	}
 	async generateResponse(
 		systemPrompt: string,
 		messages: ChatMessage[],
 	): Promise<string> {
-		const deepSeekMessages: DeepSeekMessage[] = [
-			{ role: "system", content: systemPrompt },
-			...messages.map((msg) => ({
-				role: msg.role === "user" ? ("user" as const) : ("assistant" as const),
-				content: msg.content,
-			})),
-		];
-
-		log.debug(
-			"[DeepSeekChatProvider] Calling model",
-			this.model,
-			"with",
-			deepSeekMessages.length,
-			"messages",
+		const response = await measuredRetry(`${this.name}:${this.model}`, () =>
+			deepSeekCompletion(this.client, systemPrompt, messages, {
+				model: this.model,
+				thinking: true,
+			}),
 		);
-
-		const response = await measuredRetry(
-			`${this.name}:${this.model}`,
-			async () => {
-				const request: DeepSeekChatCompletionRequest = {
-					model: this.model,
-					messages: deepSeekMessages,
-					thinking: { type: "enabled" },
-					reasoning_effort: "high",
-					stream: false,
-				};
-
-				// Widen to the SDK param type: `thinking` is a DeepSeek-only extension field.
-				return await this.client.chat.completions.create(
-					request as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
-				);
-			},
-		);
-
-		const text = response.choices?.[0]?.message?.content ?? "";
-
-		if (response.usage) {
-			log.debug(
-				`[tokens:deepseek] in=${response.usage.prompt_tokens} out=${response.usage.completion_tokens} total=${response.usage.total_tokens}`,
-			);
-		}
-
-		return text;
+		return response.choices[0]?.message.content ?? "";
 	}
 }

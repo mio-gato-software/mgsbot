@@ -56,6 +56,10 @@ export const rulesBehavior: PromptSection = {
 			);
 		if (ctx.channel?.images === false)
 			bullets.push("Images are unavailable here. Answer in text.");
+		else if (ctx.imageGenerationAvailable === false)
+			bullets.push(
+				"You can analyze attached photos. Image generation and editing are unavailable. Do not offer to send images or emit image markers.",
+			);
 		else if (!ctx.mode.fullAccess) {
 			bullets.push(PHOTO_BULLET);
 		}

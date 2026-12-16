@@ -16,7 +16,7 @@ Each message keeps its own author, time and replay receipt. A mention or reply t
 
 ## Run a client
 
-Install dependencies with `bun install --frozen-lockfile` and configure `OPENAI_API_KEY` or `GOOGLE_API_KEY`. Choose a client with `--channel` or set `MESSAGING_CHANNEL` in the environment. The flag wins. Telegram remains the default.
+Install dependencies with `bun install --frozen-lockfile` and configure [one chat provider](../README.md#use-a-different-chat-provider). Run `bun run start --show-providers` to check feature availability offline. Choose a client with `--channel` or set `MESSAGING_CHANNEL` in the environment. The flag wins. Telegram remains the default.
 
 | Command | Input | Delivery |
 | --- | --- | --- |

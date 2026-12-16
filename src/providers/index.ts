@@ -33,7 +33,7 @@ export function createChatProvider(): ChatProvider {
 	return cachedProvider;
 }
 
-function buildChatProvider(
+export function buildChatProvider(
 	providerName: ChatProviderName,
 	model?: string,
 ): ChatProvider {

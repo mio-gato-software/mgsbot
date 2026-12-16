@@ -33,7 +33,7 @@ export function consoleRuntime(): ChannelRuntime {
 	const engine = createMgsCore(adapter);
 	return {
 		delivery: engine.delivery,
-		async start(health) {
+		async start(health, onReady) {
 			await engine.start(health);
 			const lines = createInterface({
 				input: process.stdin,
@@ -41,6 +41,7 @@ export function consoleRuntime(): ChannelRuntime {
 			});
 			if (process.stdin.isTTY)
 				console.log("Console ready. Type a message. Ctrl+D to finish.");
+			onReady?.();
 			const task = (async () => {
 				for await (const line of lines) {
 					if (health.isStopping()) break;

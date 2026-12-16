@@ -7,7 +7,15 @@ import type { ChatMessage, ChatProvider } from "./types.ts";
 
 interface AnthropicMessage {
 	role: "user" | "assistant";
-	content: string;
+	content:
+		| string
+		| Array<
+				| { type: "text"; text: string }
+				| {
+						type: "image" | "document";
+						source: { type: "base64"; data: string; media_type: string };
+				  }
+		  >;
 }
 
 interface AnthropicResponse {
@@ -23,6 +31,7 @@ interface AnthropicResponse {
 
 export class AnthropicChatProvider implements ChatProvider {
 	readonly name = "anthropic";
+	readonly inlineImages = true;
 	model: string;
 
 	private readonly apiKey: string;
@@ -44,9 +53,26 @@ export class AnthropicChatProvider implements ChatProvider {
 	): Promise<string> {
 		const anthropicMessages: AnthropicMessage[] = [];
 		for (const message of messages) {
+			if (message.role === "user" && message.mediaAttachment) {
+				const { data, mimeType } = message.mediaAttachment;
+				anthropicMessages.push({
+					role: "user",
+					content: [
+						{
+							type: mimeType === "application/pdf" ? "document" : "image",
+							source: { type: "base64", data, media_type: mimeType },
+						},
+						{ type: "text", text: message.content },
+					],
+				});
+				continue;
+			}
 			if (!message.content.trim()) continue;
 			const previous = anthropicMessages.at(-1);
-			if (previous?.role === message.role) {
+			if (
+				previous?.role === message.role &&
+				typeof previous.content === "string"
+			) {
 				previous.content += `\n\n${message.content}`;
 			} else {
 				anthropicMessages.push({

@@ -16,6 +16,7 @@ import {
 	findEnvCaseMismatches,
 	formatProviderCommandStatus,
 	isChatProviderName,
+	resolveImageProviderName,
 } from "../../provider-options.ts";
 import {
 	getChatProviderInfo,
@@ -61,7 +62,7 @@ export function registerCommands(bot: Bot): void {
 
 		if (!isChatProviderName(providerArg)) {
 			await ctx.reply(
-				`Uso:\n/provider — ver proveedor actual\n/provider <proveedor> [modelo]\n\nEjemplos:\n/provider gemini\n/provider openrouter meta-llama/llama-4-scout\n/provider openrouter anthropic/claude-sonnet-4.6\n/provider deepseek deepseek-v4-pro\n/provider fal google/gemini-2.5-pro\n\nProveedores: ${CHAT_PROVIDER_NAMES.join(", ")}`,
+				`Uso:\n/provider — ver proveedor actual\n/provider <proveedor> [modelo]\n\nEjemplos:\n/provider gemini\n/provider openrouter meta-llama/llama-4-scout\n/provider openrouter anthropic/claude-sonnet-4.6\n/provider deepseek deepseek-flash\n/provider fal google/gemini-3.6-flash\n\nProveedores: ${CHAT_PROVIDER_NAMES.join(", ")}`,
 			);
 			return;
 		}
@@ -82,6 +83,12 @@ export function registerCommands(bot: Bot): void {
 		if (!capabilities.media) return;
 		if (isGroupChat(ctx)) return;
 
+		if (!resolveImageProviderName()) {
+			await ctx.reply(
+				"La generación de imágenes está desactivada. Agrega una clave de Gemini, OpenAI o fal para enviar fotos.",
+			);
+			return;
+		}
 		const arg = ctx.match?.toString().trim().toLowerCase();
 		const targetGroup = arg === "group" || arg === "grupo";
 

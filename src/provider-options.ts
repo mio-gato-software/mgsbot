@@ -1,122 +1,60 @@
 import { z } from "zod";
 import {
-	type ClassifierProviderName,
-	DEFAULT_GEMINI_CHAT_MODEL,
-	DEFAULT_OPENAI_CHAT_MODEL,
-	DEFAULT_OPENAI_IMAGE_MODEL,
+	CHAT_PROVIDERS,
+	type ChatProviderName,
+	IMAGE_PROVIDERS,
+	type ProviderOption,
+	resolveChatModel,
+} from "./ai/catalog.ts";
+import {
+	AI_PLATFORMS,
+	DEEPSEEK_FLASH,
 	DEFAULT_OPENAI_STT_MODEL,
 	DEFAULT_OPENAI_TTS_MODEL,
+	DOCUMENT_PLATFORMS,
+	EMBEDDING_PLATFORMS,
+	hasAnyAiKey,
+	openRouterTransport,
+	requiredProviderSettings,
 	resolveAiPlatform,
+	resolveBackgroundModel,
 	resolveBackgroundProvider,
 	resolveClassifierModel,
 	resolveClassifierProvider,
 	resolveDefaultChatProviderName,
 	resolveDefaultImageProviderName,
+	resolveDocumentModel,
+	resolveDocumentProvider,
+	resolveEmbeddingModel,
 	resolveEmbeddingProvider,
+	resolveVisionModel,
+	resolveVisionProvider,
+	supportProviderHasKey,
+	useChatVision,
 } from "./ai/platform.ts";
 
 type EnvMap = NodeJS.ProcessEnv;
 
-interface ProviderOption<Name extends string> {
-	name: Name;
-	label: string;
-	requiredEnv: readonly string[];
-	modelEnv?: string;
-	defaultModel?: string;
-	description: string;
-}
-
-export const CHAT_PROVIDERS = [
-	{
-		name: "gemini",
-		label: "Gemini",
-		requiredEnv: ["GOOGLE_API_KEY"],
-		modelEnv: "GEMINI_MODEL",
-		defaultModel: DEFAULT_GEMINI_CHAT_MODEL,
-		description: "Main Google chat provider with native inline image support.",
-	},
-	{
-		name: "openrouter",
-		label: "OpenRouter",
-		requiredEnv: ["OPENROUTER_API_KEY"],
-		modelEnv: "OPENROUTER_MODEL",
-		defaultModel: "anthropic/claude-3.5-sonnet",
-		description: "Chat through OpenRouter; media falls back to Google paths.",
-	},
-	{
-		name: "anthropic",
-		label: "Anthropic",
-		requiredEnv: ["ANTHROPIC_API_KEY"],
-		modelEnv: "ANTHROPIC_MODEL",
-		defaultModel: "claude-sonnet-4-5-20250929",
-		description: "Chat through Anthropic; media falls back to Google paths.",
-	},
-	{
-		name: "azure",
-		label: "Azure OpenAI",
-		requiredEnv: ["AZURE_API_KEY", "AZURE_ENDPOINT"],
-		modelEnv: "AZURE_MODEL",
-		defaultModel: "Kimi-K2.5",
-		description: "Chat through an Azure OpenAI-compatible deployment.",
-	},
-	{
-		name: "alibaba",
-		label: "Alibaba DashScope",
-		requiredEnv: ["DASHSCOPE_API_KEY"],
-		modelEnv: "DASHSCOPE_MODEL",
-		defaultModel: "qwen3.5-plus",
-		description: "Chat through Alibaba DashScope.",
-	},
-	{
-		name: "fireworks",
-		label: "Fireworks AI",
-		requiredEnv: ["FIREWORKS_API_KEY"],
-		modelEnv: "FIREWORKS_MODEL",
-		defaultModel: "accounts/fireworks/models/glm-5",
-		description: "Chat through Fireworks AI.",
-	},
+export {
+	CHAT_PROVIDERS,
+	type ChatProviderName,
+	resolveChatModel,
+} from "./ai/catalog.ts";
+// Array order defines automatic priority after any preferred platform.
+export const TTS_PROVIDERS = [
 	{
 		name: "openai",
 		label: "OpenAI",
 		requiredEnv: ["OPENAI_API_KEY"],
-		modelEnv: "OPENAI_MODEL",
-		defaultModel: DEFAULT_OPENAI_CHAT_MODEL,
-		description:
-			"Chat through OpenAI. With only OPENAI_API_KEY, the same key can also cover embeddings, STT, TTS, images, PDFs, and background work.",
-	},
-	{
-		name: "deepseek",
-		label: "DeepSeek",
-		requiredEnv: ["DEEPSEEK_API_KEY"],
-		modelEnv: "DEEPSEEK_MODEL",
-		defaultModel: "deepseek-v4-pro",
-		description:
-			"Chat through DeepSeek's OpenAI-compatible chat completions API.",
-	},
-	{
-		name: "fal",
-		label: "fal.ai",
-		requiredEnv: ["FAL_API_KEY"],
-		modelEnv: "FAL_MODEL",
-		defaultModel: "google/gemini-2.5-pro",
-		description: "Chat through fal.ai's OpenRouter proxy.",
-	},
-] as const satisfies readonly ProviderOption<string>[];
-
-export const TTS_PROVIDERS = [
-	{
-		name: "cartesia",
-		label: "Cartesia",
-		requiredEnv: ["CARTESIA_API_KEY", "CARTESIA_VOICE_ID"],
-		modelEnv: "CARTESIA_MODEL",
-		defaultModel: "sonic-3.6",
-		description: "Available only when TTS_PROVIDER=cartesia is set explicitly.",
+		modelEnv: "OPENAI_TTS_MODEL",
+		defaultModel: DEFAULT_OPENAI_TTS_MODEL,
+		description: "Default voice replies when OPENAI_API_KEY is set.",
 	},
 	{
 		name: "elevenlabs",
 		label: "ElevenLabs",
 		requiredEnv: ["ELEVENLABS_API_KEY"],
-		description: "Auto-selected first when ELEVENLABS_API_KEY is set.",
+		description: "First dedicated voice provider after OpenAI.",
 	},
 	{
 		name: "inworld",
@@ -136,37 +74,19 @@ export const TTS_PROVIDERS = [
 		name: "fal",
 		label: "fal.ai",
 		requiredEnv: ["FAL_API_KEY"],
-		description: "Available only when TTS_PROVIDER=fal is set explicitly.",
+		description: "Automatic fallback with a fal.ai key.",
 	},
 	{
-		name: "openai",
-		label: "OpenAI",
-		requiredEnv: ["OPENAI_API_KEY"],
-		modelEnv: "OPENAI_TTS_MODEL",
-		defaultModel: DEFAULT_OPENAI_TTS_MODEL,
-		description: "Auto-selected last when OPENAI_API_KEY is set.",
+		name: "cartesia",
+		label: "Cartesia",
+		requiredEnv: ["CARTESIA_API_KEY", "CARTESIA_VOICE_ID"],
+		modelEnv: "CARTESIA_MODEL",
+		defaultModel: "sonic-3.6",
+		description: "Requires both a Cartesia API key and a voice ID.",
 	},
 ] as const satisfies readonly ProviderOption<string>[];
 
 export const STT_PROVIDERS = [
-	{
-		name: "gemini",
-		label: "Gemini",
-		requiredEnv: ["GOOGLE_API_KEY"],
-		description: "Default transcription provider when GOOGLE_API_KEY is set.",
-	},
-	{
-		name: "fal",
-		label: "fal.ai",
-		requiredEnv: ["FAL_API_KEY"],
-		description: "Second automatic fallback when FAL_API_KEY is set.",
-	},
-	{
-		name: "lemonfox",
-		label: "LemonFox",
-		requiredEnv: ["LEMON_FOX_API_KEY"],
-		description: "Automatic fallback when LEMON_FOX_API_KEY is set.",
-	},
 	{
 		name: "openai",
 		label: "OpenAI",
@@ -175,33 +95,33 @@ export const STT_PROVIDERS = [
 		defaultModel: DEFAULT_OPENAI_STT_MODEL,
 		description: "OpenAI transcription when OPENAI_API_KEY is set.",
 	},
-] as const satisfies readonly ProviderOption<string>[];
-
-export const IMAGE_PROVIDERS = [
 	{
 		name: "gemini",
 		label: "Gemini",
 		requiredEnv: ["GOOGLE_API_KEY"],
-		description: "Default character image generation and editing provider.",
+		description: "Gemini transcription when GOOGLE_API_KEY is set.",
+	},
+	{
+		name: "deepseek",
+		label: "DeepSeek",
+		requiredEnv: ["DEEPSEEK_API_KEY"],
+		description: "Transcribes Ogg Opus and PCM WAV clips up to two minutes.",
 	},
 	{
 		name: "fal",
 		label: "fal.ai",
 		requiredEnv: ["FAL_API_KEY"],
-		modelEnv: "FAL_IMAGE_MODEL",
-		defaultModel: "nano-banana-pro",
-		description: "Alternative image provider using Nano Banana Pro by default.",
+		description: "Transcription via fal.ai.",
 	},
 	{
-		name: "openai",
-		label: "OpenAI",
-		requiredEnv: ["OPENAI_API_KEY"],
-		modelEnv: "OPENAI_IMAGE_MODEL",
-		defaultModel: DEFAULT_OPENAI_IMAGE_MODEL,
-		description: "OpenAI Images API for image generation and editing.",
+		name: "lemonfox",
+		label: "LemonFox",
+		requiredEnv: ["LEMON_FOX_API_KEY"],
+		description: "Automatic fallback when LEMON_FOX_API_KEY is set.",
 	},
 ] as const satisfies readonly ProviderOption<string>[];
 
+export { IMAGE_PROVIDERS } from "./ai/catalog.ts";
 export const FAL_IMAGE_MODELS = [
 	{
 		name: "gpt-image-2",
@@ -225,33 +145,22 @@ export const FAL_IMAGE_MODELS = [
 
 export const FAL_IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 
-export type ChatProviderName = (typeof CHAT_PROVIDERS)[number]["name"];
 export type TtsProviderName = (typeof TTS_PROVIDERS)[number]["name"];
 export type SttProviderName = (typeof STT_PROVIDERS)[number]["name"];
 export type ImageProviderName = (typeof IMAGE_PROVIDERS)[number]["name"];
 export type FalImageModelName = (typeof FAL_IMAGE_MODELS)[number]["name"];
 export type FalImageQuality = (typeof FAL_IMAGE_QUALITIES)[number];
 
-interface ProviderEnv extends EnvMap {
-	CHAT_PROVIDER?: ChatProviderName;
-	STT_PROVIDER?: SttProviderName;
-	TTS_PROVIDER?: TtsProviderName;
-	IMAGE_PROVIDER?: ImageProviderName;
-	AI_PLATFORM?: "gemini" | "openai";
-	EMBEDDING_PROVIDER?: "gemini" | "openai";
-	VISION_PROVIDER?: "gemini" | "openai";
-	DOCUMENT_PROVIDER?: "gemini" | "openai";
-	BACKGROUND_PROVIDER?: "gemini" | "openai" | "fal";
-	CLASSIFIER_PROVIDER?: ClassifierProviderName;
+type ProviderEnv = EnvMap & {
+	[K in keyof typeof PROVIDER_CHOICES]?: (typeof PROVIDER_CHOICES)[K][number];
+} & {
 	YOUTUBE_PROVIDER?: "gemini" | "openai";
 	OPENROUTER_TRANSPORT?: OpenRouterTransport;
 	FAL_IMAGE_MODEL?: string;
 	FAL_IMAGE_QUALITY?: string;
-}
+};
 
-export const CHAT_PROVIDER_NAMES = CHAT_PROVIDERS.map(
-	(provider) => provider.name,
-);
+export const CHAT_PROVIDER_NAMES = AI_PLATFORMS;
 export const TTS_PROVIDER_NAMES = TTS_PROVIDERS.map(
 	(provider) => provider.name,
 );
@@ -280,36 +189,25 @@ const optionalProviderString = (schema: z.ZodEnum) =>
 			: normalized;
 	}, schema.optional());
 
+// Shared by validation and the optional feature selectors in the setup wizard.
+export const PROVIDER_CHOICES = {
+	AI_PLATFORM: AI_PLATFORMS,
+	CHAT_PROVIDER: AI_PLATFORMS,
+	BACKGROUND_PROVIDER: AI_PLATFORMS,
+	CLASSIFIER_PROVIDER: [...AI_PLATFORMS, "typesafe", "openai-decisions"],
+	VISION_PROVIDER: AI_PLATFORMS,
+	DOCUMENT_PROVIDER: DOCUMENT_PLATFORMS,
+	IMAGE_PROVIDER: IMAGE_PROVIDER_NAMES,
+	EMBEDDING_PROVIDER: EMBEDDING_PLATFORMS,
+	STT_PROVIDER: STT_PROVIDER_NAMES,
+	TTS_PROVIDER: TTS_PROVIDER_NAMES,
+} as const;
 const ProviderEnvSchema = z.object({
-	CHAT_PROVIDER: optionalProviderString(
-		z.enum([
-			"gemini",
-			"openrouter",
-			"anthropic",
-			"azure",
-			"alibaba",
-			"fireworks",
-			"openai",
-			"deepseek",
-			"fal",
+	...Object.fromEntries(
+		Object.entries(PROVIDER_CHOICES).map(([name, choices]) => [
+			name,
+			optionalProviderString(z.enum(choices)),
 		]),
-	),
-	STT_PROVIDER: optionalProviderString(
-		z.enum(["gemini", "fal", "lemonfox", "openai"]),
-	),
-	TTS_PROVIDER: optionalProviderString(
-		z.enum(["cartesia", "elevenlabs", "inworld", "lemonfox", "fal", "openai"]),
-	),
-	IMAGE_PROVIDER: optionalProviderString(z.enum(["gemini", "fal", "openai"])),
-	AI_PLATFORM: optionalProviderString(z.enum(["gemini", "openai"])),
-	EMBEDDING_PROVIDER: optionalProviderString(z.enum(["gemini", "openai"])),
-	VISION_PROVIDER: optionalProviderString(z.enum(["gemini", "openai"])),
-	DOCUMENT_PROVIDER: optionalProviderString(z.enum(["gemini", "openai"])),
-	BACKGROUND_PROVIDER: optionalProviderString(
-		z.enum(["gemini", "openai", "fal"]),
-	),
-	CLASSIFIER_PROVIDER: optionalProviderString(
-		z.enum(["gemini", "openai", "fal", "typesafe", "openai-decisions"]),
 	),
 	TYPESAFE_API_KEY: optionalString,
 	TYPESAFE_MODEL: optionalString,
@@ -317,22 +215,16 @@ const ProviderEnvSchema = z.object({
 	OPENROUTER_TRANSPORT: optionalProviderString(z.enum(["direct", "fal"])),
 	FAL_IMAGE_MODEL: optionalString,
 	FAL_IMAGE_QUALITY: optionalString,
-	GOOGLE_API_KEY: optionalString,
-	OPENROUTER_API_KEY: optionalString,
-	ANTHROPIC_API_KEY: optionalString,
-	AZURE_API_KEY: optionalString,
-	AZURE_ENDPOINT: optionalString,
-	DASHSCOPE_API_KEY: optionalString,
-	FIREWORKS_API_KEY: optionalString,
-	OPENAI_API_KEY: optionalString,
-	DEEPSEEK_API_KEY: optionalString,
-	FAL_API_KEY: optionalString,
-	CARTESIA_API_KEY: optionalString,
-	CARTESIA_VOICE_ID: optionalString,
-	ELEVENLABS_API_KEY: optionalString,
-	LEMON_FOX_API_KEY: optionalString,
-	INWORLD_API_KEY: optionalString,
-	INWORLD_VOICE_ID: optionalString,
+	...Object.fromEntries(
+		[
+			...CHAT_PROVIDERS,
+			...TTS_PROVIDERS,
+			...STT_PROVIDERS,
+			...IMAGE_PROVIDERS,
+		].flatMap(({ requiredEnv }) =>
+			requiredEnv.map((name) => [name, optionalString]),
+		),
+	),
 });
 
 // Vars read directly via process.env elsewhere in the codebase (not part of
@@ -369,6 +261,8 @@ const CORE_ENV_VARS = [
 	"EMBEDDING_DIM",
 	"AUTO_REEMBED",
 	"VISION_PROVIDER",
+	"VISION_MODEL",
+	"DOCUMENT_MODEL",
 	"DOCUMENT_PROVIDER",
 	"YOUTUBE_PROVIDER",
 	"OPENAI_MODEL",
@@ -532,7 +426,7 @@ export function resolveChatProviderName(
 
 export function resolveImageProviderName(
 	env: EnvMap = process.env,
-): ImageProviderName {
+): ImageProviderName | null {
 	return (
 		parseProviderEnv(env).IMAGE_PROVIDER ?? resolveDefaultImageProviderName(env)
 	);
@@ -541,11 +435,7 @@ export function resolveImageProviderName(
 export function resolveOpenRouterTransport(
 	env: EnvMap = process.env,
 ): OpenRouterTransport {
-	const parsed = parseProviderEnv(env);
-	if (parsed.OPENROUTER_TRANSPORT) return parsed.OPENROUTER_TRANSPORT;
-	if (parsed.OPENROUTER_API_KEY) return "direct";
-	if (parsed.FAL_API_KEY) return "fal";
-	return "direct";
+	return openRouterTransport(parseProviderEnv(env));
 }
 
 function normalizeFalImageModelName(value?: string): FalImageModelName | null {
@@ -616,11 +506,10 @@ export function resolveTtsProviderName(
 	const parsed = parseProviderEnv(env);
 	const explicit = parsed.TTS_PROVIDER;
 	if (explicit) return explicit;
-	if (parsed.ELEVENLABS_API_KEY) return "elevenlabs";
-	if (parsed.INWORLD_API_KEY && parsed.INWORLD_VOICE_ID) return "inworld";
-	if (parsed.LEMON_FOX_API_KEY) return "lemonfox";
-	if (parsed.OPENAI_API_KEY) return "openai";
-	return null;
+	return (
+		TTS_PROVIDERS.find((provider) => hasRequiredEnv(provider, parsed))?.name ??
+		null
+	);
 }
 
 export function resolveExplicitSttProviderName(
@@ -636,18 +525,10 @@ export function resolveSttProviderOrder(
 	const explicit = parsed.STT_PROVIDER;
 	if (explicit) return [explicit];
 
-	const order: SttProviderName[] = [];
 	const platform = resolveAiPlatform(parsed);
-	if (platform === "openai") {
-		if (parsed.OPENAI_API_KEY) order.push("openai");
-		if (parsed.GOOGLE_API_KEY) order.push("gemini");
-	} else {
-		if (parsed.GOOGLE_API_KEY) order.push("gemini");
-		if (parsed.OPENAI_API_KEY) order.push("openai");
-	}
-	if (parsed.FAL_API_KEY) order.push("fal");
-	if (parsed.LEMON_FOX_API_KEY) order.push("lemonfox");
-	return order;
+	return STT_PROVIDERS.filter((provider) => hasRequiredEnv(provider, parsed))
+		.map((provider) => provider.name)
+		.sort((a, b) => Number(b === platform) - Number(a === platform));
 }
 
 export function validateProviderConfiguration(env: EnvMap = process.env): {
@@ -666,6 +547,18 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 	}
 
 	const providerEnv = parsed.data as ProviderEnv;
+	if (
+		!hasAnyAiKey(providerEnv) &&
+		!providerEnv.CHAT_PROVIDER &&
+		!providerEnv.AI_PLATFORM
+	) {
+		return {
+			errors: [
+				`Set one chat credential: ${CHAT_PROVIDERS.map((provider) => provider.requiredEnv[0]).join(", ")}.`,
+			],
+			warnings,
+		};
+	}
 	const chatProvider =
 		providerEnv.CHAT_PROVIDER ?? resolveDefaultChatProviderName(providerEnv);
 	const imageProvider =
@@ -677,6 +570,13 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 	const ttsProvider = resolveTtsProviderName(providerEnv);
 	const sttOrder = resolveSttProviderOrder(providerEnv);
 
+	if (
+		chatProvider === "deepseek" &&
+		!isDeepSeekFlash(resolveChatModel("deepseek", env))
+	)
+		errors.push(
+			"Set DEEPSEEK_MODEL=deepseek-flash or remove the model override.",
+		);
 	if (chatProvider) {
 		const provider = getOption(chatProvider, CHAT_PROVIDERS);
 		if (chatProvider === "openrouter") {
@@ -702,6 +602,21 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 		}
 	}
 
+	const platform = providerEnv.AI_PLATFORM;
+	if (
+		platform &&
+		platform !== chatProvider &&
+		!supportProviderHasKey(platform, providerEnv)
+	)
+		errors.push(
+			`AI_PLATFORM=${platform} requires ${requiredProviderSettings(platform, providerEnv).join(" and ")}.`,
+		);
+	if (resolveDocumentProvider(providerEnv) === "none")
+		warnings.push("PDF analysis is unavailable.");
+	if (!imageProvider)
+		warnings.push("Image generation and editing are disabled.");
+	if (resolveEmbeddingProvider(providerEnv) === "none")
+		warnings.push("Memory uses text and participants without vector search.");
 	if (imageProvider) {
 		const provider = getOption(imageProvider, IMAGE_PROVIDERS);
 		const missing = missingRequiredEnv(provider, providerEnv);
@@ -759,16 +674,16 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 		);
 	}
 
-	if (!providerEnv.GOOGLE_API_KEY && !providerEnv.OPENAI_API_KEY) {
+	if (!hasAnyAiKey(providerEnv)) {
 		errors.push(
-			"Set OPENAI_API_KEY or GOOGLE_API_KEY. OpenAI alone covers chat, embeddings, STT, TTS, images, PDFs, and background work; Gemini remains optional for YouTube analysis and Gemini-specific models.",
+			"Set a chat credential such as DEEPSEEK_API_KEY, OPENAI_API_KEY or GOOGLE_API_KEY.",
 		);
 	}
 
 	const supportChecks: Array<{
 		label: string;
 		name: string;
-		provider: "gemini" | "openai" | "fal" | undefined;
+		provider: ChatProviderName | undefined;
 	}> = [
 		{
 			label: "Embeddings",
@@ -803,18 +718,23 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 	];
 	for (const check of supportChecks) {
 		if (!check.provider) continue;
-		const required =
-			check.provider === "fal"
-				? "FAL_API_KEY"
-				: check.provider === "openai"
-					? "OPENAI_API_KEY"
-					: "GOOGLE_API_KEY";
-		if (!providerEnv[required]) {
+		const required = requiredProviderSettings(check.provider, providerEnv).join(
+			" and ",
+		);
+		if (!supportProviderHasKey(check.provider, providerEnv)) {
 			errors.push(
 				`${check.label} require ${required} when ${check.name}=${check.provider}.`,
 			);
 		}
 	}
+
+	if (
+		providerEnv.CLASSIFIER_PROVIDER === "typesafe" &&
+		!providerEnv.TYPESAFE_API_KEY
+	)
+		warnings.push(
+			`TypeSafe requires TYPESAFE_API_KEY. Classifiers will use ${resolveClassifierProvider(providerEnv)}.`,
+		);
 
 	if (
 		providerEnv.CLASSIFIER_PROVIDER === "openai-decisions" &&
@@ -827,7 +747,7 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 
 	if (
 		providerEnv.YOUTUBE_PROVIDER === "openai" ||
-		(!providerEnv.GOOGLE_API_KEY && resolveAiPlatform(providerEnv) === "openai")
+		!providerEnv.GOOGLE_API_KEY
 	) {
 		warnings.push(
 			"YouTube video analysis is Gemini-only. Without GOOGLE_API_KEY, YouTube links will not be analyzed.",
@@ -855,7 +775,7 @@ export function formatProviderConfigurationFailure(
 		"How to fix:",
 		"- Add the missing key(s) to .env or the systemd EnvironmentFile.",
 		"- If CHAT_PROVIDER=openrouter and you want to use fal.ai, set OPENROUTER_TRANSPORT=fal and FAL_API_KEY.",
-		"- If CHAT_PROVIDER=deepseek, set DEEPSEEK_API_KEY and optionally DEEPSEEK_MODEL=deepseek-v4-pro.",
+		"- If CHAT_PROVIDER=deepseek, set DEEPSEEK_API_KEY and optionally DEEPSEEK_MODEL=deepseek-flash.",
 		"- Restart the service after editing env: sudo systemctl restart mgsbot.service",
 		"- Full startup logs: sudo journalctl -u mgsbot.service -n 80 --no-pager",
 	];
@@ -863,10 +783,59 @@ export function formatProviderConfigurationFailure(
 	return lines.join("\n");
 }
 
+/** Owner-facing text uses only catalog names, never raw configuration values. */
+export function formatAutomaticProviderAlert(
+	env: EnvMap = process.env,
+): string | null {
+	const parsed = parseProviderEnv(env);
+	if (parsed.AI_PLATFORM) return null;
+	const platform = resolveAiPlatform(parsed);
+	if (!supportProviderHasKey(platform, parsed)) return null;
+	const selected = getOption(platform, CHAT_PROVIDERS);
+	// OpenRouter over fal is a transport choice, not a second independent key.
+	const available = CHAT_PROVIDERS.filter(
+		({ name }) =>
+			supportProviderHasKey(name, parsed) &&
+			(name !== "openrouter" || openRouterTransport(parsed) === "direct"),
+	);
+	const reason =
+		available.length === 1
+			? "Es el único proveedor de chat con la configuración completa."
+			: `Es el primero en el orden de prioridad de los proveedores configurados (${available.map((p) => p.label).join(" → ")}).`;
+	const chat = parsed.CHAT_PROVIDER;
+	const choices = new Intl.ListFormat("es", { type: "disjunction" }).format(
+		available.map(({ name }) => `AI_PLATFORM=${name}`),
+	);
+	const example =
+		available.find((p) => p.name !== (chat ?? platform))?.name ?? platform;
+	const lines = [
+		`Como no definiste AI_PLATFORM, elegí automáticamente ${selected.label}. ${reason}`,
+	];
+	if (chat)
+		lines.push(
+			`El chat sigue usando ${getOption(chat, CHAT_PROVIDERS).label} por CHAT_PROVIDER=${chat}.`,
+		);
+	lines.push(
+		"",
+		`Para fijar la plataforma, guarda ${choices} en .env y reinicia el bot.`,
+		`Para elegir solo el proveedor del chat, usa CHAT_PROVIDER=${example}.`,
+	);
+	if ((env.MESSAGING_CHANNEL || "telegram") === "telegram")
+		lines.push(
+			`Para cambiarlo hasta el próximo reinicio, envía /provider ${example} en este chat.`,
+		);
+	return lines.join("\n");
+}
+
 export function formatProviderStartupSummary(
 	env: EnvMap = process.env,
 ): string[] {
 	const chat = resolveChatProviderName(env);
+	const chatModel = resolveChatModel(chat, env);
+	const documentProvider = resolveDocumentProvider(env);
+	const visionModel = useChatVision({ name: chat, model: chatModel }, env)
+		? chatModel
+		: resolveVisionModel(env);
 	const chatTransport =
 		chat === "openrouter" ? ` (${resolveOpenRouterTransport(env)})` : "";
 	const image = resolveImageProviderName(env);
@@ -879,13 +848,18 @@ export function formatProviderStartupSummary(
 			? `${image} (${falImageModel}, ${resolveFalImageQuality(env)})`
 			: image === "fal"
 				? `${image} (${falImageModel})`
-				: image;
+				: (image ?? "none");
 
 	return [
 		`[startup] AI platform: ${resolveAiPlatform(env)}`,
 		`[startup] Chat provider: ${chat}${chatTransport}`,
+		`[startup] Chat model: ${chatModel}`,
+		`[startup] Vision: ${resolveVisionProvider(env)} (${visionModel})`,
+		`[startup] PDFs: ${documentProvider}${documentProvider === "none" ? "" : ` (${resolveDocumentModel(env)})`}`,
 		`[startup] Embeddings: ${resolveEmbeddingProvider(env)}`,
 		`[startup] Background: ${resolveBackgroundProvider(env)}`,
+		`[startup] Background model: ${resolveBackgroundModel(env)}`,
+		`[startup] Embedding model: ${resolveEmbeddingModel(env)}`,
 		`[startup] Classifiers: ${resolveClassifierProvider(env)} (${resolveClassifierModel(env)})`,
 		`[startup] STT provider order: ${stt}`,
 		`[startup] TTS provider: ${tts}`,
@@ -921,7 +895,7 @@ export function formatProviderCommandStatus(
 			? `${image} (${falImageModel}, ${resolveFalImageQuality(env)})`
 			: image === "fal"
 				? `${image} (${falImageModel})`
-				: image;
+				: (image ?? "none");
 
 	return [
 		`Proveedor de chat: ${current.provider}`,
@@ -933,6 +907,10 @@ export function formatProviderCommandStatus(
 		"Independientes de /provider:",
 		`- STT: ${stt} (STT_PROVIDER)`,
 		`- TTS: ${tts} (TTS_PROVIDER)`,
+		`- Visión: ${resolveVisionProvider(env)} (VISION_PROVIDER)`,
+		`- PDF: ${resolveDocumentProvider(env)} (DOCUMENT_PROVIDER)`,
+		`- Embeddings: ${resolveEmbeddingProvider(env)} (EMBEDDING_PROVIDER)`,
+		`- Segundo plano: ${resolveBackgroundProvider(env)} (${resolveBackgroundModel(env)})`,
 		`- Clasificadores: ${resolveClassifierProvider(env)} (${resolveClassifierModel(env)})`,
 		`- Imágenes: ${imageSummary} (IMAGE_PROVIDER, GEMINI_IMAGE_MODEL, OPENAI_IMAGE_MODEL, FAL_IMAGE_MODEL, FAL_IMAGE_QUALITY)`,
 		"",
@@ -940,11 +918,10 @@ export function formatProviderCommandStatus(
 	].join("\n");
 }
 
-export function resolveChatModel(
-	name: ChatProviderName,
-	env: EnvMap = process.env,
-): string {
-	const option = CHAT_PROVIDERS.find((provider) => provider.name === name);
-	if (!option) throw new Error(`Unknown chat provider: ${name}`);
-	return env[option.modelEnv]?.trim() || option.defaultModel;
+export function isDeepSeekFlash(model: string) {
+	return [
+		DEEPSEEK_FLASH,
+		"deepseek-v4-flash",
+		"deepseek-v4-flash-vision-exp",
+	].includes(model);
 }

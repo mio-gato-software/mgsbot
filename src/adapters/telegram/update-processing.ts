@@ -91,6 +91,7 @@ export function startBotRunner(
 	bot: Bot<Context>,
 	health: RuntimeHealth,
 	burstKey?: typeof telegramBurstKey,
+	onReady?: () => void,
 ) {
 	const intake = new Set<Promise<void>>();
 	const queue = new ChatUpdateQueue<Update>(
@@ -154,6 +155,7 @@ export function startBotRunner(
 						`[updates] ${interrupted} interrupted turns with uncertain effects, replay suppressed`,
 					);
 				for (const update of pending) await handleUpdate(update);
+				onReady?.();
 			},
 			api: {
 				getUpdates: async (...args: Parameters<typeof bot.api.getUpdates>) => {

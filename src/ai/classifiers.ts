@@ -7,14 +7,16 @@ import {
 	withDeadline,
 } from "../operation-deadline.ts";
 import { FalChatProvider } from "../providers/fal.ts";
-import { createChatProvider } from "../providers/index.ts";
+import { buildChatProvider, createChatProvider } from "../providers/index.ts";
 import type { ConversationMessage } from "../types.ts";
 import { withRetry } from "../utils.ts";
+import { createDeepSeekClient, deepSeekCompletion } from "./deepseek-client.ts";
 import { createGoogleClient } from "./google-client.ts";
 import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
 import {
 	openAIModelSupportsReasoning,
 	openaiClassifierMaxOutputTokens,
+	requiredProviderSettings,
 	resolveLegacyClassifierModel,
 	resolveLegacyClassifierProvider,
 	resolveOpenAIClassifierReasoningEffort,
@@ -202,6 +204,25 @@ async function runSingleWordClassifier(
 ): Promise<string> {
 	const provider = resolveLegacyClassifierProvider();
 	if (supportProviderHasKey(provider)) {
+		if (provider === "deepseek") {
+			const model = resolveLegacyClassifierModel();
+			const response = await withRetry(
+				measuredAttempt(
+					`deepseek:${model}`,
+					() =>
+						deepSeekCompletion(
+							createDeepSeekClient(),
+							"",
+							[{ role: "user", content: prompt }],
+							{ model, maxTokens: maxOutputTokens },
+						),
+					"classifier",
+				),
+				2,
+				500,
+			);
+			return response.choices[0]?.message.content ?? "";
+		}
 		if (provider === "fal") {
 			return await withUsageContext({ operation: "classifier" }, () =>
 				new FalChatProvider(
@@ -240,6 +261,15 @@ async function runSingleWordClassifier(
 			return response.output_text ?? "";
 		}
 
+		if (provider !== "gemini") {
+			const adapter = buildChatProvider(
+				provider,
+				resolveLegacyClassifierModel(),
+			);
+			return withUsageContext({ operation: "classifier" }, () =>
+				adapter.generateResponse("", [{ role: "user", content: prompt }]),
+			);
+		}
 		const response = await withRetry(
 			measuredAttempt(
 				`gemini:${resolveLegacyClassifierModel()}`,
@@ -323,7 +353,7 @@ export async function classifyEditIntent(
 	if (!supportProviderHasKey(provider) && !warnedClassifierFallback) {
 		warnedClassifierFallback = true;
 		log.warn(
-			`[classifyEditIntent] ${provider === "openai" ? "OPENAI_API_KEY" : "GOOGLE_API_KEY"} not set — falling back to the configured chat provider for edit-intent classification.`,
+			`[classifyEditIntent] ${requiredProviderSettings(provider).join(" and ")} not set — falling back to the configured chat provider for edit-intent classification.`,
 		);
 	}
 
@@ -445,7 +475,7 @@ export async function classifyGroupSocialIntent(
 	if (!supportProviderHasKey(provider) && !warnedClassifierFallback) {
 		warnedClassifierFallback = true;
 		log.warn(
-			`[classifyGroupMessageIntent] ${provider === "openai" ? "OPENAI_API_KEY" : "GOOGLE_API_KEY"} not set — falling back to the configured chat provider for group-intent classification.`,
+			`[classifyGroupMessageIntent] ${requiredProviderSettings(provider).join(" and ")} not set — falling back to the configured chat provider for group-intent classification.`,
 		);
 	}
 

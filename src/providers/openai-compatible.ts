@@ -48,6 +48,7 @@ export function requireEnv(varName: string, providerKey: string): string {
  */
 export class OpenAiCompatibleChatProvider implements ChatProvider {
 	readonly name: string;
+	readonly inlineImages = true;
 	model: string;
 
 	private readonly errorLabel: string;
@@ -132,10 +133,18 @@ export class OpenAiCompatibleChatProvider implements ChatProvider {
 	): Promise<string> {
 		const converted = [
 			{ role: "system", content: systemPrompt },
-			...messages.map((msg) => ({
-				role: msg.role === "user" ? "user" : "assistant",
-				content: msg.content,
-			})),
+			...messages.map(({ role, content, mediaAttachment }) => {
+				if (role !== "user" || !mediaAttachment) return { role, content };
+				const url = `data:${mediaAttachment.mimeType};base64,${mediaAttachment.data}`;
+				const media =
+					mediaAttachment.mimeType === "application/pdf"
+						? {
+								type: "file",
+								file: { filename: "document.pdf", file_data: url },
+							}
+						: { type: "image_url", image_url: { url } };
+				return { role, content: [{ type: "text", text: content }, media] };
+			}),
 		];
 
 		log.debug(

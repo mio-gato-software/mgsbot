@@ -145,9 +145,13 @@ test("the production runner handles another chat while preserving order in a bus
 		if (ctx.message.text === "slow") await slow;
 		if (ctx.message.text === "/on") finishOther();
 	});
-	const runner = startBotRunner(bot, health);
+	let readyCount = 0;
+	const runner = startBotRunner(bot, health, undefined, () => {
+		readyCount++;
+	});
 	try {
 		await withDeadline("test runner", 1000, () => other);
+		expect(readyCount).toBe(1);
 		expect(events).toEqual(["slow", "/on"]);
 		finishSlow();
 		await runner.stop();

@@ -38,6 +38,7 @@ const MAX_CACHE_ENTRIES = 5000;
 let cachePromise: Promise<EmbeddingCache | undefined> | undefined;
 
 export function initEmbeddingCache() {
+	if (resolveEmbeddingProvider() === "none") return Promise.resolve(undefined);
 	cachePromise ??= EmbeddingCache.open(memoryPath(), MAX_CACHE_ENTRIES).catch(
 		(error) => {
 			log.warn(
@@ -87,6 +88,8 @@ async function embedWithOpenAI(
 }
 
 export async function generateEmbedding(text: string): Promise<number[]> {
+	// Text and participant retrieval still work without semantic vectors.
+	if (resolveEmbeddingProvider() === "none") return [];
 	return withDeadline("embedding", EMBEDDING_TIMEOUT_MS, () =>
 		generateEmbeddingWithinDeadline(text),
 	);

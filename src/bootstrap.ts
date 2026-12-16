@@ -4,6 +4,7 @@ import type { ChannelRuntime } from "./contracts/channel.ts";
 import { sendText } from "./contracts/messaging.ts";
 import { access } from "./core/access.ts";
 import { log } from "./logger.ts";
+import { formatAutomaticProviderAlert } from "./provider-options.ts";
 
 // --- Bot imports (after env vars are confirmed present) ---
 
@@ -33,8 +34,9 @@ export async function startApplication(channel: ChannelRuntime) {
 	const health = new RuntimeHealth();
 	const { delivery } = channel;
 	setAlertSink(async (text) => {
-		const chatId = access().directChatId;
-		if (chatId && delivery.canSend(chatId, "alert"))
+		const policy = access();
+		const chatId = policy.directChatId;
+		if (chatId && !policy.isGroup(chatId) && delivery.canSend(chatId, "alert"))
 			await sendText(delivery, chatId, text, "alert");
 	});
 	// Initialize directories
@@ -56,7 +58,13 @@ export async function startApplication(channel: ChannelRuntime) {
 
 	const SHUTDOWN_TIMEOUT_MS = 10000;
 	let shuttingDown = false;
-	const runner = await channel.start(health);
+	const runner = await channel.start(health, () => {
+		if (health.isStopping()) return;
+		void backgroundTasks.run("provider-startup", async () => {
+			const notice = formatAutomaticProviderAlert();
+			if (notice) await alertOwner("provider-startup", notice);
+		});
+	});
 	runner.task()?.then(
 		() => shutdown("channel closed"),
 		(error) => {

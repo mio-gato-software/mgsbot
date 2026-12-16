@@ -39,19 +39,17 @@ umask 077
 test -e .env || cp .env.sample .env
 ```
 
-Edit the corresponding entries in `.env` locally. Replace all angle-bracket placeholders. This example gives the owner private access and makes the OpenAI platform explicit.
+Edit the corresponding entries in `.env` locally. Replace all angle-bracket placeholders. This example gives the owner private access with a single AI key.
 
 ```dotenv
 BOT_TOKEN=<token from @BotFather>
 OWNER_USER_ID=<numeric Telegram user ID>
-ALLOWED_GROUP_ID=
 OPENAI_API_KEY=<OpenAI API key>
-AI_PLATFORM=openai
-BOT_TIMEZONE=America/Santo_Domingo
 ```
 
 - Get the token from [@BotFather](https://t.me/BotFather). The owner ID is the human account's numeric ID. Leaving it empty disables DM access. Set `ALLOWED_GROUP_ID` to the exact signed group ID before inviting the bot. It leaves unauthorized groups.
-- For a Google-only setup, set `GOOGLE_API_KEY` and `AI_PLATFORM=gemini` and leave the OpenAI key empty. At least one of these two platform keys is required even with another chat provider.
+- For a Google-only setup, replace the OpenAI line with `GOOGLE_API_KEY=<Google API key>`.
+- For a [DeepSeek-only setup](#use-deepseek-flash), replace the OpenAI line with `DEEPSEEK_API_KEY=<DeepSeek API key>`.
 - The optional Telegram wizard runs with `bun run start --setup`. It saves `.env` and exits. Provision credentials before starting a headless service.
 - Run `bun run start`. In the owner's DM, complete the first conversation or [prepare a profile](#profile-rules-and-character-image) before starting. Check `/help`, `/provider` and a short message. Restart once to verify that setup persists.
 
@@ -71,41 +69,59 @@ These commands inspect a source installation without polling Telegram or generat
 bun run start --help
 bun run profile:show
 bun run rules:show
-bun -e '
-  import { validateProviderConfiguration, formatProviderStartupSummary } from "./src/provider-options.ts"
-  const { errors, warnings } = validateProviderConfiguration()
-  for (const message of warnings) console.warn(message)
-  if (errors.length) {
-    for (const message of errors) console.error(message)
-    process.exit(1)
-  }
-  console.log(formatProviderStartupSummary().join("\n"))
-'
+bun run start --show-providers
 ```
 
 Run the check in the intended process environment. It validates provider settings and reports the resolved choices. Credentials, account access to a model, channel delivery and webhook subscriptions still need a live check. For offline coverage with simulated transports, run `bun test tests/messaging-core.test.ts tests/whatsapp.test.ts tests/image-reactions.test.ts`.
 
 ## Choose models and providers
 
-Use [.env.sample](.env.sample) for the complete setting names. Defaults come from [platform resolution](src/ai/platform.ts) and [provider validation](src/provider-options.ts). If both platform keys are present, Gemini wins unless `AI_PLATFORM` is set. Explicit settings for a particular feature take priority.
+One chat key is enough. Choose a row from [the provider list](#use-a-different-chat-provider) and add its credentials. The wizard also accepts any of those keys. Blank key fields keep saved credentials. Expand **Optional provider choices** to assign features, or choose **Automatic** to remove a saved selector from `.env`.
 
-| Feature | Settings | Selection and important defaults |
+1. The first configured provider in [catalog order](src/ai/catalog.ts) becomes the platform. The order is OpenAI, Gemini, DeepSeek, fal, OpenRouter, Anthropic, Azure, Alibaba and Fireworks.
+2. Set `AI_PLATFORM` to keep a preferred platform when adding keys. For each feature the bot uses a compatible configured provider or leaves that feature unavailable.
+3. Override just one feature with the settings below. Run `bun run start --show-providers` to verify the result. Remove old overrides to return to automatic selection. See [.env.sample](.env.sample) for individual model and voice settings.
+
+When `AI_PLATFORM` is unset, the bot sends the owner a private startup alert on Telegram explaining the automatic choice, its priority and how to pin it. The console displays the same notice. WhatsApp permits replies only. Setting `AI_PLATFORM` silences this alert. Setting only `CHAT_PROVIDER` leaves the platform automatic and the alert identifies the separate chat choice.
+
+**Upgrading with both OpenAI and Google keys** — Automatic selection now favors OpenAI. To keep Gemini as the platform, set `AI_PLATFORM=gemini`. To keep only existing Gemini vectors, set `EMBEDDING_PROVIDER=gemini` before restarting. Otherwise the provider change can trigger a billable memory rebuild. Explicit feature choices still win, including `TTS_PROVIDER` for a dedicated voice service.
+
+| Feature | Environment settings | Default behavior |
 | --- | --- | --- |
-| Conversation | `CHAT_PROVIDER`, provider model variable | Follows the platform. OpenAI uses `OPENAI_MODEL=gpt-6.2-sol`, Gemini uses `GEMINI_MODEL=gemini-3.6-flash` |
-| Memory extraction and other background work | `BACKGROUND_PROVIDER`, `BACKGROUND_MODEL` | Follows the platform. OpenAI uses `gpt-6-luna`. Also supports `fal`. Set `BACKGROUND_FALLBACK_TO_CHAT=false` to prevent ordinary fallback charges on the chat model |
-| Intent and routing | `CLASSIFIER_PROVIDER`, `CLASSIFIER_MODEL` | Supported classifications default to `openai-decisions` with an OpenAI key. Select `typesafe` with `TYPESAFE_API_KEY` for Jev. Richer interpretation can use generation models |
+| Conversation | `CHAT_PROVIDER`, provider model variable | Follows the platform. OpenAI uses `OPENAI_MODEL=gpt-6.2-sol`, Gemini uses `GEMINI_MODEL=gemini-3.6-flash`, DeepSeek uses `deepseek-flash` |
+| Memory extraction and other background work | `BACKGROUND_PROVIDER`, `BACKGROUND_MODEL` | Follows the platform. OpenAI uses `gpt-6-luna`. Other platforms use their chat model except fal, which uses `openai/gpt-6-luna`. Set `BACKGROUND_FALLBACK_TO_CHAT=false` to prevent ordinary fallback charges on the chat model |
+| Intent and routing | `CLASSIFIER_PROVIDER`, `CLASSIFIER_MODEL` | DeepSeek uses Flash for structured decisions. Other platforms default to `openai-decisions` with an OpenAI key. Select `typesafe` with `TYPESAFE_API_KEY` for Jev. Richer interpretation can use generation models |
 | Semantic search | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | OpenAI uses `text-embedding-3-large`, Gemini uses `gemini-embedding-2`. Both default to 768 dimensions. Changing these can trigger a billable rebuild at startup. Review `AUTO_REEMBED` first |
-| Photo analysis and PDFs | `VISION_PROVIDER`, `DOCUMENT_PROVIDER` | OpenAI or Gemini. Chat providers with inline vision can receive photos directly. YouTube analysis requires Gemini and `GOOGLE_API_KEY` |
-| Speech recognition | `STT_PROVIDER` | Tries configured platform keys in platform order, followed by fal and Lemonfox. An explicit provider selects only that one |
-| Voice replies | `TTS_PROVIDER` | Automatic priority is ElevenLabs, Inworld, Lemonfox, OpenAI. Cartesia and fal require explicit selection. Check voice IDs in the sample |
+| Photo analysis and PDFs | `VISION_PROVIDER`, `VISION_MODEL`, `DOCUMENT_PROVIDER`, `DOCUMENT_MODEL` | Photos go straight to chat when the selected vision provider and model match. Otherwise chat receives a description. PDF adapters support OpenAI, Gemini, DeepSeek, fal, OpenRouter and Anthropic. YouTube analysis requires Gemini and `GOOGLE_API_KEY` |
+| Speech recognition | `STT_PROVIDER` | Selects the platform first, then OpenAI, Gemini, DeepSeek, fal, Lemonfox. Skips DeepSeek for unsupported MIME types or files over 8 MiB. Explicit selection restricts uploads to one provider |
+| Voice replies | `TTS_PROVIDER` | Automatic priority is OpenAI, ElevenLabs, Inworld, Lemonfox, fal, Cartesia. Check voice IDs in the sample |
 | Generated photos | `IMAGE_PROVIDER` | OpenAI, Gemini or fal. OpenAI defaults to `gpt-image-2.6-sunburst`. [Visual reactions](#configure-sarcastic-image-reactions) require direct OpenAI |
+
+### Use DeepSeek Flash
+
+With only `DEEPSEEK_API_KEY` set, Flash handles conversations, structured decisions, background memory work, [photos](https://api-docs.deepseek.com/guides/vision/) and [PDFs](https://api-docs.deepseek.com/guides/document_parsing/). Remove an old `DEEPSEEK_MODEL` override or set it to `deepseek-flash`. If Flash reports that the entire PDF is unreadable, the bot retries once with text-only parsing. This can incur a second charge. It requests deletion of each upload after analysis and sets a one-hour expiration. [Voice transcription](https://api-docs.deepseek.com/guides/asr/) accepts Ogg Opus or 16-bit PCM WAV up to 120 seconds and 8 MiB.
+
+Memory retrieval still uses text, participants and dates. Vector search and similarity-based deduplication pause without an embedding provider. Existing vectors stay on disk. When you add a provider, review `AUTO_REEMBED` before restarting. Image generation and editing, voice replies and YouTube analysis require other providers.
+
+For a mixed installation, configure the corresponding keys and set only the overrides you need. This example keeps Flash for chat, decisions and PDF analysis, sends photos to Gemini, generates images with fal and uses OpenAI for embeddings.
+
+```dotenv
+AI_PLATFORM=deepseek
+VISION_PROVIDER=gemini
+IMAGE_PROVIDER=fal
+EMBEDDING_PROVIDER=openai
+```
+
+With `AI_PLATFORM=deepseek`, image generation and embeddings default to an available OpenAI or Gemini key in that order. If neither is configured, a fal key enables image generation. To use Flash for decisions on a different platform, set `CLASSIFIER_PROVIDER=deepseek`. For background tasks alone, set `BACKGROUND_PROVIDER=deepseek`. Both DeepSeek paths use Flash independently of the chat model.
 
 ### Use a different chat provider
 
-Keep the platform key for supporting features. Add the credentials in the middle column and choose a model available to that account. For example, use `AI_PLATFORM=openai` and `CHAT_PROVIDER=openrouter` to keep OpenAI for image generation while sending conversations through OpenRouter.
+Every row supports chat, background work and decisions. Image input requires a vision-capable model on that account. Azure needs the URL and name of an available deployment. For example, use `AI_PLATFORM=openai` and `CHAT_PROVIDER=openrouter` to keep OpenAI for image generation while sending conversations through OpenRouter.
 
-| `CHAT_PROVIDER` | Additional settings | Model override |
+| `CHAT_PROVIDER` | Required credentials | Model override |
 | --- | --- | --- |
+| `gemini` | `GOOGLE_API_KEY` | `GEMINI_MODEL` |
+| `openai` | `OPENAI_API_KEY` | `OPENAI_MODEL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
 | `openrouter` | `OPENROUTER_API_KEY` for direct access, or `OPENROUTER_TRANSPORT=fal` with `FAL_API_KEY` | `OPENROUTER_MODEL` |
 | `azure` | `AZURE_API_KEY` and `AZURE_ENDPOINT` | `AZURE_MODEL` |

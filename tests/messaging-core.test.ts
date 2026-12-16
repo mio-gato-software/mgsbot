@@ -73,6 +73,10 @@ test("the real CLI handles piped turns without a Telegram token or network", () 
 		true,
 	);
 	expect(stdout.split("MGS Bot> Local")).toHaveLength(3);
+	expect(stdout.split("[alert:provider-startup]")).toHaveLength(2);
+	expect(stdout).toContain("AI_PLATFORM=openai");
+	expect(stdout).not.toContain("/provider openai");
+	expect(stdout).not.toContain("synthetic-test-key");
 	expect(stdout).toContain("Background work drained");
 }, 20000);
 test("text-only limits, policy changes, image-only confidentiality and capability prompts", async () => {

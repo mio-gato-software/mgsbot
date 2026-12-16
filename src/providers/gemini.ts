@@ -44,15 +44,14 @@ function messagesToContents(messages: ChatMessage[]): Content[] {
 
 export class GeminiChatProvider implements ChatProvider {
 	readonly name = "gemini";
+	readonly inlineImages = true;
 	model: string;
 	private readonly ai: GoogleGenAI;
 
 	constructor(model?: string) {
 		const apiKey = process.env.GOOGLE_API_KEY;
 		if (!apiKey) {
-			throw new Error(
-				"GOOGLE_API_KEY is required when CHAT_PROVIDER=gemini (or unset)",
-			);
+			throw new Error("GOOGLE_API_KEY is required when CHAT_PROVIDER=gemini");
 		}
 		this.ai = createGoogleClient(apiKey, CHAT_TIMEOUT_MS);
 		this.model = model ?? resolveChatModel("gemini");

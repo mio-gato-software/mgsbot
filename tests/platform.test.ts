@@ -68,13 +68,13 @@ describe("AI platform", () => {
 		expect(resolveAiPlatform({ OPENAI_API_KEY: "sk-test" })).toBe("openai");
 	});
 
-	test("defaults to gemini when both keys are set", () => {
+	test("defaults to openai when both keys are set", () => {
 		expect(
 			resolveAiPlatform({
 				GOOGLE_API_KEY: "google",
 				OPENAI_API_KEY: "sk-test",
 			}),
-		).toBe("gemini");
+		).toBe("openai");
 	});
 
 	test("honors an explicit AI_PLATFORM", () => {

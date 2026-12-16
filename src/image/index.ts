@@ -16,6 +16,8 @@ function createImageProvider(): ImageProvider {
 	const providerName = resolveImageProviderName();
 
 	switch (providerName) {
+		case null:
+			throw new Error("No image generation provider configured");
 		case "fal":
 			cachedProvider = new FalImageProvider();
 			break;
@@ -32,7 +34,9 @@ function createImageProvider(): ImageProvider {
 }
 
 export function isImageGenAvailable(): boolean {
-	return createImageProvider().isAvailable();
+	return (
+		resolveImageProviderName() !== null && createImageProvider().isAvailable()
+	);
 }
 
 export async function generateImage(

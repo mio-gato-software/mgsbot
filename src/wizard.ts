@@ -1,14 +1,57 @@
-import { DEFAULT_OPENAI_CHAT_MODEL } from "./ai/platform.ts";
+import { CHAT_PROVIDERS } from "./ai/catalog.ts";
 import { type BotLanguage, loadConfig, saveBotLanguage } from "./config.ts";
 import { log } from "./logger.ts";
+import {
+	PROVIDER_CHOICES,
+	STT_PROVIDERS,
+	TTS_PROVIDERS,
+	validateProviderConfiguration,
+} from "./provider-options.ts";
 import { atomicWriteFileSync, parseEnvFile } from "./utils.ts";
+
+const providerFields = CHAT_PROVIDERS.map((provider) => ({
+	...provider,
+	keyField:
+		provider.name === "gemini" ? "googleApiKey" : `${provider.name}ApiKey`,
+	modelField: `${provider.name}Model`,
+}));
+const settings: Array<[string, string]> = [];
+for (const p of providerFields) {
+	settings.push([p.keyField, p.requiredEnv[0]], [p.modelField, p.modelEnv]);
+}
+settings.push(["azureEndpoint", "AZURE_ENDPOINT"]);
+
+const chatCredentials = new Set<string>(
+	CHAT_PROVIDERS.flatMap((p) => p.requiredEnv),
+);
+const extraCredentials = [
+	...new Set([
+		...TTS_PROVIDERS.flatMap((p) => p.requiredEnv),
+		...STT_PROVIDERS.flatMap((p) => p.requiredEnv),
+		"TYPESAFE_API_KEY",
+	]),
+].filter((name) => !chatCredentials.has(name));
+for (const name of extraCredentials) settings.push([name, name]);
+
+const featureLabels = {
+	AI_PLATFORM: ["Default platform", "Plataforma predeterminada"],
+	CHAT_PROVIDER: ["Conversation", "Conversación"],
+	BACKGROUND_PROVIDER: ["Background work", "Segundo plano"],
+	CLASSIFIER_PROVIDER: ["Decisions", "Decisiones"],
+	VISION_PROVIDER: ["Read images", "Leer imágenes"],
+	DOCUMENT_PROVIDER: ["Read PDFs", "Leer PDF"],
+	IMAGE_PROVIDER: ["Generate images", "Generar imágenes"],
+	EMBEDDING_PROVIDER: ["Vector search", "Búsqueda vectorial"],
+	STT_PROVIDER: ["Transcription", "Transcripción"],
+	TTS_PROVIDER: ["Voice replies", "Respuestas de voz"],
+} satisfies Record<keyof typeof PROVIDER_CHOICES, [string, string]>;
+const features = Object.keys(
+	PROVIDER_CHOICES,
+) as (keyof typeof PROVIDER_CHOICES)[];
 
 interface WizardData {
 	botToken: string;
-	googleApiKey: string;
-	openaiApiKey: string;
-	geminiModel: string;
-	openaiModel: string;
+	[field: string]: string | undefined;
 	ownerUserId: string;
 	allowedGroupId?: string;
 	language: BotLanguage;
@@ -31,7 +74,10 @@ function fieldsWithControlCharacters(data: WizardData): string[] {
 	);
 }
 
-function validateInputs(data: WizardData): ValidationResult {
+function validateInputs(
+	data: WizardData,
+	current: Record<string, string>,
+): ValidationResult {
 	const errors: Record<string, string> = {};
 	const isEs = data.language === "es";
 
@@ -39,15 +85,6 @@ function validateInputs(data: WizardData): ValidationResult {
 		errors.botToken = isEs
 			? "Formato de token inv\u00e1lido. Debe verse as\u00ed: 123456789:ABCdefGHI..."
 			: "Invalid bot token format. It should look like: 123456789:ABCdefGHI...";
-	}
-
-	if (
-		(!data.googleApiKey || data.googleApiKey.trim().length === 0) &&
-		(!data.openaiApiKey || data.openaiApiKey.trim().length === 0)
-	) {
-		errors.googleApiKey = isEs
-			? "Se requiere una clave de OpenAI o de Google."
-			: "An OpenAI or Google API key is required.";
 	}
 
 	if (!data.ownerUserId || !/^\d+$/.test(data.ownerUserId.trim())) {
@@ -73,49 +110,46 @@ function validateInputs(data: WizardData): ValidationResult {
 			? "Usa una sola línea de texto."
 			: "Use one line of text.";
 	}
+	if (!Object.keys(errors).length) {
+		const { errors: issues } = validateProviderConfiguration(
+			mergeWizardSettings(data, current),
+		);
+		if (issues.length) errors.providers = issues.join(" ");
+	}
 	return { valid: Object.keys(errors).length === 0, errors };
 }
 
-export function buildWizardEnv(
+function mergeWizardSettings(
 	data: WizardData,
 	current: Record<string, string>,
-): string {
-	if (fieldsWithControlCharacters(data).length)
-		throw new Error("Setup values must be single-line text");
+) {
 	const existing = { ...current };
-
-	// Wizard-managed keys
 	existing.BOT_TOKEN = data.botToken.trim();
-	if (data.googleApiKey.trim()) {
-		existing.GOOGLE_API_KEY = data.googleApiKey.trim();
+	for (const [field, name] of settings) {
+		const value = data[field]?.trim();
+		if (value) existing[name] = value;
 	}
-	if (data.openaiApiKey.trim()) {
-		existing.OPENAI_API_KEY = data.openaiApiKey.trim();
+	for (const name of features) {
+		if (data[name] === undefined) continue;
+		const selection = data[name]?.trim();
+		if (selection) existing[name] = selection;
+		else delete existing[name];
 	}
 	existing.OWNER_USER_ID = data.ownerUserId.trim();
 
 	// An explicit blank also overrides a group inherited from the environment.
 	existing.ALLOWED_GROUP_ID = data.allowedGroupId?.trim() ?? "";
 
-	if (data.geminiModel.trim()) {
-		existing.GEMINI_MODEL = data.geminiModel.trim();
-	}
-	if (data.openaiModel.trim()) {
-		existing.OPENAI_MODEL = data.openaiModel.trim();
-	}
-
-	const hasOpenAI = !!data.openaiApiKey.trim();
-	const hasGoogle = !!data.googleApiKey.trim();
-	if (!existing.CHAT_PROVIDER && !(hasOpenAI && hasGoogle)) {
-		existing.CHAT_PROVIDER = hasOpenAI ? "openai" : "gemini";
-	}
-	if (!existing.AI_PLATFORM && !(hasOpenAI && hasGoogle)) {
-		existing.AI_PLATFORM = hasOpenAI ? "openai" : "gemini";
-	}
-	if (!existing.SIMPLE_ASSISTANT_MODE) existing.SIMPLE_ASSISTANT_MODE = "false";
-	if (!existing.ENABLE_FOLLOW_UPS) existing.ENABLE_FOLLOW_UPS = "false";
-	if (!existing.NODE_ENV) existing.NODE_ENV = "production";
-
+	// Provider defaults are resolved at startup. Persist only explicit choices.
+	return existing;
+}
+export function buildWizardEnv(
+	data: WizardData,
+	current: Record<string, string>,
+): string {
+	if (fieldsWithControlCharacters(data).length)
+		throw new Error("Setup values must be single-line text");
+	const existing = mergeWizardSettings(data, current);
 	const lines: string[] = [];
 	for (const [key, value] of Object.entries(existing)) {
 		lines.push(`${key}=${value}`);
@@ -214,9 +248,14 @@ function buildWizardHtml(
     margin-bottom: 12px;
     line-height: 1.5;
   }
+  .providers details { border-bottom: 1px solid #e5e7eb; }
+  .providers summary { cursor:pointer; padding:10px 0; font-weight:600; }
+  .providers input, .providers select { margin-bottom:12px; }
+  .providers details { margin-top:0; }
+  .providers label { font-size:12px; color:#4b5563; }
   .hint a { color: #2563eb; text-decoration: none; }
   .hint a:hover { text-decoration: underline; }
-  input[type="text"] {
+  .providers select, input:is([type="text"], [type="password"]) {
     width: 100%;
     padding: 10px 14px;
     border: 2px solid #e2e8f0;
@@ -226,8 +265,8 @@ function buildWizardHtml(
     transition: border-color 0.2s;
     outline: none;
   }
-  input[type="text"]:focus { border-color: #2563eb; }
-  input[type="text"].has-error { border-color: #ef4444; }
+  input:is([type="text"], [type="password"]):focus { border-color: #2563eb; }
+  input:is([type="text"], [type="password"]).has-error { border-color: #ef4444; }
   .error { color: #ef4444; font-size: 13px; margin-top: 6px; }
   .btn-row {
     display: flex;
@@ -351,7 +390,7 @@ function buildWizardHtml(
       <p class="hint" style="margin-top: 16px;" data-i18n="needList">You'll need the following:</p>
       <ul class="welcome-list">
         <li data-i18n="needToken">A Telegram Bot Token (from @BotFather)</li>
-        <li data-i18n="needApiKey">An OpenAI API key, or a Google AI API key</li>
+        <li data-i18n="needApiKey">One chat provider API key</li>
         <li data-i18n="needUserId">Your Telegram User ID (from @userinfobot)</li>
       </ul>
       <div class="btn-row" style="justify-content:flex-end;">
@@ -378,36 +417,49 @@ function buildWizardHtml(
     <!-- Step 2: API keys -->
     <div class="step" data-step="2">
       <h1 data-i18n="apiKeyTitle">AI API Keys</h1>
-      <p class="hint" data-i18n-html="apiKeyHint">
-        Provide an <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI API key</a> and/or a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> key. OpenAI alone covers most features (chat, memory, STT, TTS, images, PDFs). Gemini is optional and still required for YouTube analysis.
-      </p>
-      <label for="openaiApiKey" data-i18n="openaiKeyLabel">OpenAI API Key</label>
-      <input type="text" id="openaiApiKey" name="openaiApiKey" placeholder="${sp("openaiApiKey", "sk-...")}" value="${v("openaiApiKey")}" autocomplete="off" spellcheck="false">
-      <label for="googleApiKey" style="margin-top: 16px;" data-i18n="apiKeyLabel">Google AI API Key</label>
-      <input type="text" id="googleApiKey" name="googleApiKey" placeholder="${sp("googleApiKey", "AIza...")}" value="${v("googleApiKey")}" class="${errors?.googleApiKey ? "has-error" : ""}" autocomplete="off" spellcheck="false">
-      ${e("googleApiKey")}
-
-      <label style="margin-top: 20px;" data-i18n="modelLabel">Default OpenAI model</label>
-      <input type="text" id="openaiModel" name="openaiModel" placeholder="${DEFAULT_OPENAI_CHAT_MODEL}" value="${v("openaiModel")}" autocomplete="off" spellcheck="false">
-
-      <label style="margin-top: 20px;" data-i18n="geminiModelLabel">Gemini model (if using Google)</label>
-      <div class="model-options">
-        <label class="model-option${(prefilled?.geminiModel ?? "gemini-3.6-flash") === "gemini-3.6-flash" ? " selected" : ""}" id="opt-flash">
-          <input type="radio" name="geminiModel" value="gemini-3.6-flash" ${(prefilled?.geminiModel ?? "gemini-3.6-flash") === "gemini-3.6-flash" ? "checked" : ""}>
-          <div class="model-info">
-            <div class="model-name" data-i18n="flashName">Gemini 3.6 Flash</div>
-            <div class="model-desc" data-i18n="flashDesc">Fast, capable, and cheap per token.</div>
-          </div>
-        </label>
-        <label class="model-option${prefilled?.geminiModel === "gemini-3.1-pro-preview" ? " selected" : ""}" id="opt-pro">
-          <input type="radio" name="geminiModel" value="gemini-3.1-pro-preview" ${prefilled?.geminiModel === "gemini-3.1-pro-preview" ? "checked" : ""}>
-          <div class="model-info">
-            <div class="model-name" data-i18n="proName">Gemini 3.1 Pro</div>
-            <div class="model-desc" data-i18n="proDesc">Smarter and more nuanced, but costs more.</div>
-          </div>
-        </label>
+      <p class="hint" data-i18n="apiKeyHint">Add one chat key. The bot selects compatible features automatically.</p>
+      ${e("providers")}
+      <div class="providers">
+      ${providerFields
+				.map(
+					(
+						p,
+					) => `<details ${errors?.[p.keyField] || errors?.[p.modelField] || (p.name === "azure" && errors?.azureEndpoint) ? "open" : ""}>
+        <summary>${p.label}${configuredSecrets?.[p.keyField] ? " ✓" : ""}</summary>
+        <label for="${p.keyField}">${p.requiredEnv[0]}</label>
+        <input type="password" id="${p.keyField}" name="${p.keyField}" placeholder="${sp(p.keyField, "")}" value="${v(p.keyField)}" autocomplete="off" spellcheck="false">
+        ${e(p.keyField)}
+        ${p.name === "azure" ? `<label for="azureEndpoint">AZURE_ENDPOINT</label><input id="azureEndpoint" name="azureEndpoint" type="text" placeholder="${sp("azureEndpoint", "https://…")}" value="${v("azureEndpoint")}">${e("azureEndpoint")}` : ""}
+        <label for="${p.modelField}">${p.modelEnv}</label>
+        <input type="text" id="${p.modelField}" name="${p.modelField}" placeholder="${p.defaultModel}" value="${v(p.modelField)}" autocomplete="off" spellcheck="false">
+        ${e(p.modelField)}
+      </details>`,
+				)
+				.join("")}
+        <details ${extraCredentials.some((name) => errors?.[name]) ? "open" : ""}>
+          <summary data-i18n="extraKeys">Voice and decision keys</summary>
+          ${extraCredentials
+						.map(
+							(name) => `<label for="${name}">${name}</label>
+            <input type="password" name="${name}" id="${name}" placeholder="${sp(name, "")}" value="${v(name)}" autocomplete="off" spellcheck="false">${e(name)}`,
+						)
+						.join("")}
+        </details>
+        <details ${errors?.providers ? "open" : ""}>
+          <summary data-i18n="routing">Optional provider choices</summary>
+          ${features
+						.map(
+							(
+								name,
+							) => `<label for="${name}" data-i18n="${name}">${featureLabels[name][0]}</label>
+            <select name="${name}" id="${name}">
+              <option value="" data-i18n="automatic">Automatic</option>
+              ${PROVIDER_CHOICES[name].map((option) => `<option value="${option}" ${prefilled?.[name]?.toLowerCase() === option ? "selected" : ""}>${option}</option>`).join("")}
+            </select>`,
+						)
+						.join("")}
+        </details>
       </div>
-
       <div class="btn-row">
         <button type="button" class="btn-secondary" onclick="goStep(1)" data-i18n="back">Back</button>
         <button type="button" class="btn-primary" onclick="goStep(3)" data-i18n="next">Next</button>
@@ -454,7 +506,7 @@ function buildWizardHtml(
       langHint: "Choose the language for your bot's personality and responses.",
       needList: "You'll need the following:",
       needToken: "A Telegram Bot Token (from @BotFather)",
-      needApiKey: "An OpenAI API key, or a Google AI API key",
+      needApiKey: "One chat provider API key",
       needUserId: "Your Telegram User ID (from @userinfobot)",
       getStarted: "Get Started",
       tokenTitle: "Telegram Bot Token",
@@ -464,15 +516,11 @@ function buildWizardHtml(
       back: "Back",
       next: "Next",
       apiKeyTitle: "AI API Keys",
-      apiKeyHint: 'Provide an <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">OpenAI API key</a> and/or a <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> key. OpenAI alone covers most features. Gemini remains optional.',
-      apiKeyLabel: "Google AI API Key",
-      openaiKeyLabel: "OpenAI API Key",
-      modelLabel: "Default OpenAI model",
-      geminiModelLabel: "Gemini model (if using Google)",
-      flashName: "Gemini 3.6 Flash",
-      flashDesc: "Fast, capable, and cheap per token.",
-      proName: "Gemini 3.1 Pro",
-      proDesc: "Smarter and more nuanced, but costs more. Best for deeper conversations.",
+      ...${JSON.stringify(Object.fromEntries(features.map((name) => [name, featureLabels[name][0]])))},
+      extraKeys: "Voice and decision keys",
+      routing: "Optional provider choices",
+      automatic: "Automatic",
+      apiKeyHint: "Add one chat key. The bot selects compatible features automatically. Model names are optional. Blank fields keep saved values.",
       userIdTitle: "Telegram User ID",
       userIdHint: 'Open <a href="https://t.me/userinfobot" target="_blank" rel="noopener">@userinfobot</a> in Telegram, send <strong>/start</strong>, and copy the numeric ID it replies with.',
       userIdLabel: "Your User ID",
@@ -492,7 +540,7 @@ function buildWizardHtml(
       langHint: "Elige el idioma para la personalidad y respuestas de tu bot.",
       needList: "Necesitar\\u00e1s lo siguiente:",
       needToken: "Un Token de Bot de Telegram (de @BotFather)",
-      needApiKey: "Una clave de OpenAI o una clave de Google AI",
+      needApiKey: "Una clave API de un proveedor de chat",
       needUserId: "Tu ID de Usuario de Telegram (de @userinfobot)",
       getStarted: "Comenzar",
       tokenTitle: "Token del Bot de Telegram",
@@ -502,15 +550,11 @@ function buildWizardHtml(
       back: "Volver",
       next: "Siguiente",
       apiKeyTitle: "Claves API de IA",
-      apiKeyHint: 'Proporciona una <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">clave de OpenAI</a> y/o una de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. Con solo OpenAI cubres casi todo. Gemini es opcional.',
-      apiKeyLabel: "Clave API de Google AI",
-      openaiKeyLabel: "Clave API de OpenAI",
-      modelLabel: "Modelo OpenAI por defecto",
-      geminiModelLabel: "Modelo Gemini (si usas Google)",
-      flashName: "Gemini 3.6 Flash",
-      flashDesc: "R\\u00e1pido, capaz y econ\\u00f3mico por token.",
-      proName: "Gemini 3.1 Pro",
-      proDesc: "M\\u00e1s inteligente y matizado, pero cuesta m\\u00e1s. Mejor para conversaciones profundas.",
+      ...${JSON.stringify(Object.fromEntries(features.map((name) => [name, featureLabels[name][1]])))},
+      extraKeys: "Claves de voz y decisiones",
+      routing: "Elegir por función (opcional)",
+      automatic: "Automático",
+      apiKeyHint: "Agrega una clave de chat. El bot activa las funciones compatibles automáticamente. Los modelos son opcionales. Deja un campo vacío para conservar su valor.",
       userIdTitle: "ID de Usuario de Telegram",
       userIdHint: 'Abre <a href="https://t.me/userinfobot" target="_blank" rel="noopener">@userinfobot</a> en Telegram, env\\u00eda <strong>/start</strong> y copia el ID num\\u00e9rico que te responde.',
       userIdLabel: "Tu ID de Usuario",
@@ -555,7 +599,7 @@ function buildWizardHtml(
   // If there are errors, jump to the right step
   if (currentStep > 0) goStep(currentStep);
   // Toggle selected class on radio button groups
-  ['geminiModel', 'language'].forEach(function(name) {
+  ['language'].forEach(function(name) {
     document.querySelectorAll('input[name="' + name + '"]').forEach(function(radio) {
       radio.addEventListener('change', function() {
         this.closest('.model-options').querySelectorAll('.model-option').forEach(function(el) { el.classList.remove('selected'); });
@@ -577,10 +621,9 @@ function buildWizardHtml(
 function findFirstErrorStep(errors: Record<string, string>): number {
 	if (errors.botToken) return 1;
 	if (
-		errors.googleApiKey ||
-		errors.openaiApiKey ||
-		errors.geminiModel ||
-		errors.openaiModel
+		errors.providers ||
+		features.some((name) => errors[name]) ||
+		settings.some(([field]) => errors[field])
 	)
 		return 2;
 	if (errors.ownerUserId || errors.allowedGroupId) return 3;
@@ -686,19 +729,21 @@ export async function runSetupWizard({
 	const existingConfig = loadConfig();
 	const prefilled: Record<string, string> = {
 		botToken: "",
-		googleApiKey: "",
-		openaiApiKey: "",
-		geminiModel: existing.GEMINI_MODEL ?? "gemini-3.6-flash",
-		openaiModel: existing.OPENAI_MODEL ?? "",
 		ownerUserId: existing.OWNER_USER_ID ?? "",
 		allowedGroupId: existing.ALLOWED_GROUP_ID ?? "",
 		language: existingConfig.language ?? "es",
 	};
 	const configuredSecrets: Record<string, boolean> = {
 		botToken: Boolean(existing.BOT_TOKEN),
-		googleApiKey: Boolean(existing.GOOGLE_API_KEY),
-		openaiApiKey: Boolean(existing.OPENAI_API_KEY),
 	};
+	for (const p of providerFields) {
+		configuredSecrets[p.keyField] = Boolean(existing[p.requiredEnv[0]]);
+		prefilled[p.modelField] = existing[p.modelEnv] ?? "";
+	}
+	for (const name of extraCredentials)
+		configuredSecrets[name] = Boolean(existing[name]);
+	for (const name of features) prefilled[name] = existing[name] ?? "";
+	configuredSecrets.azureEndpoint = Boolean(existing.AZURE_ENDPOINT);
 
 	// Per-run CSRF token; also validate Host/Origin against loopback origins
 	const csrfToken = crypto.randomUUID();
@@ -757,31 +802,27 @@ export async function runSetupWizard({
 
 					// Blank secret fields keep the previously configured values
 					const submittedBotToken = fields.botToken ?? "";
-					const submittedApiKey = fields.googleApiKey ?? "";
-					const submittedOpenAiKey = fields.openaiApiKey ?? "";
-
+					const submitted = Object.fromEntries(
+						settings.map(([field]) => [field, fields[field] ?? ""]),
+					);
+					for (const name of features)
+						if (fields[name] !== undefined) submitted[name] = fields[name];
 					const data: WizardData = {
+						...submitted,
 						botToken: submittedBotToken || (existing.BOT_TOKEN ?? ""),
-						googleApiKey: submittedApiKey || (existing.GOOGLE_API_KEY ?? ""),
-						openaiApiKey: submittedOpenAiKey || (existing.OPENAI_API_KEY ?? ""),
-						geminiModel: fields.geminiModel ?? "gemini-3.6-flash",
-						openaiModel: fields.openaiModel ?? "",
 						ownerUserId: fields.ownerUserId ?? "",
 						allowedGroupId: fields.allowedGroupId ?? "",
 						language: (fields.language === "en" ? "en" : "es") as BotLanguage,
 					};
 
-					const result = validateInputs(data);
+					const result = validateInputs(data, existing);
 
 					if (!result.valid) {
 						// Re-render form with errors and entered values
 						// (secrets echo only what the user typed, never stored values)
 						const filled: Record<string, string> = {
 							botToken: submittedBotToken,
-							googleApiKey: submittedApiKey,
-							openaiApiKey: submittedOpenAiKey,
-							geminiModel: data.geminiModel,
-							openaiModel: data.openaiModel,
+							...submitted,
 							ownerUserId: data.ownerUserId,
 							allowedGroupId: data.allowedGroupId ?? "",
 							language: data.language,
@@ -804,6 +845,15 @@ export async function runSetupWizard({
 
 					try {
 						writeEnvFile(data);
+						// Bun may have already loaded empty or outdated values from .env.
+						if (startAfterSave) {
+							const updated = mergeWizardSettings(data, existing);
+							for (const key of [...Object.keys(updated), ...features]) {
+								if (updated[key] === existing[key]) continue;
+								if (updated[key] === undefined) delete process.env[key];
+								else process.env[key] = updated[key];
+							}
+						}
 					} catch (error) {
 						log.error("[wizard] Could not save configuration", error);
 						return new Response(

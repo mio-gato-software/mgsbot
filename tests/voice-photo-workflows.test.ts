@@ -79,7 +79,7 @@ beforeEach(() => {
 		},
 	);
 	imageProvider = spyOn(providers, "createChatProvider").mockReturnValue({
-		name: "deepseek",
+		name: "text-only",
 		model: "test",
 		generateResponse: generate,
 	});
@@ -620,9 +620,32 @@ test("photo analysis timeout propagates after cleanup", async () => {
 	expect(existsSync(describe.mock.calls[0]?.[0] ?? "")).toBe(false);
 	expect(spies.replies).toHaveLength(0);
 });
+test("a dedicated vision provider keeps image bytes out of Flash chat", async () => {
+	const previous = process.env.VISION_PROVIDER;
+	try {
+		process.env.VISION_PROVIDER = "gemini";
+		imageProvider.mockReturnValue({
+			name: "deepseek",
+			model: "deepseek-flash",
+			inlineImages: true,
+			generateResponse: generate,
+		});
+		const { ctx } = photo();
+		await handlePhoto(ctx, "test-token");
+		expect(describe).toHaveBeenCalledTimes(1);
+		const latest = generate.mock.calls[0]?.[1].at(-1);
+		expect(latest?.mediaAttachment).toBeUndefined();
+		expect(latest?.content).toContain("A blue chart");
+	} finally {
+		if (previous === undefined) delete process.env.VISION_PROVIDER;
+		else process.env.VISION_PROVIDER = previous;
+	}
+});
+
 test("inline providers receive image bytes and skip separate analysis", async () => {
 	imageProvider.mockReturnValue({
 		name: "openai",
+		inlineImages: true,
 		model: "test",
 		generateResponse: generate,
 	});

@@ -1,3 +1,5 @@
+import { useChatVision } from "../ai/platform.ts";
+
 export interface MediaAttachment {
 	data: string;
 	mimeType: string;
@@ -13,6 +15,7 @@ export interface ChatMessage {
 
 export interface ChatProvider {
 	readonly name: string;
+	readonly inlineImages?: boolean;
 	model: string;
 	generateResponse(
 		systemPrompt: string,
@@ -32,5 +35,5 @@ export function supportsVision(
 }
 
 export function supportsInlineImages(provider: ChatProvider): boolean {
-	return provider.name === "gemini" || provider.name === "openai";
+	return provider.inlineImages === true && useChatVision(provider);
 }

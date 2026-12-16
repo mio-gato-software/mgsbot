@@ -234,7 +234,7 @@ test("Anthropic keeps system separate, authenticates, and extracts returned text
 test("DeepSeek sends thinking options through the actual SDK transport", async () => {
 	intercept(completion);
 	expect(
-		await new DeepSeekChatProvider("deepseek-test").generateResponse(
+		await new DeepSeekChatProvider("deepseek-flash").generateResponse(
 			"System",
 			history,
 		),
@@ -242,7 +242,7 @@ test("DeepSeek sends thinking options through the actual SDK transport", async (
 	expect(calls[0]?.url).toBe("https://api.deepseek.com/chat/completions");
 	expect(calls[0]?.headers.get("authorization")).toBe("Bearer test-deepseek");
 	expect(await calls[0]?.json()).toMatchObject({
-		model: "deepseek-test",
+		model: "deepseek-flash",
 		thinking: { type: "enabled" },
 		reasoning_effort: "high",
 		stream: false,
@@ -393,3 +393,69 @@ for (const [Provider, key] of [
 		expect(() => new Provider()).toThrow(key);
 	});
 }
+
+test("vision and PDF adapters preserve the file and the user question", async () => {
+	const messages = [
+		{
+			role: "user" as const,
+			content: "Photo?",
+			mediaAttachment: { mimeType: "image/png", data: "aW1n" },
+		},
+		{
+			role: "user" as const,
+			content: "Document?",
+			mediaAttachment: { mimeType: "application/pdf", data: "cGRm" },
+		},
+	];
+	intercept(completion);
+	await new OpenRouterChatProvider().generateResponse("", messages);
+	expect(
+		(
+			(await calls[0]?.json()) as { messages: unknown[] } | undefined
+		)?.messages.slice(-2),
+	).toMatchObject([
+		{
+			content: [
+				{ text: "Photo?" },
+				{ type: "image_url", image_url: { url: "data:image/png;base64,aW1n" } },
+			],
+		},
+		{
+			content: [
+				{ text: "Document?" },
+				{
+					type: "file",
+					file: { file_data: "data:application/pdf;base64,cGRm" },
+				},
+			],
+		},
+	]);
+	intercept({ content: [{ type: "text", text: "Answer" }] });
+	await new AnthropicChatProvider().generateResponse("", messages);
+	expect(
+		((await calls[0]?.json()) as { messages: unknown[] } | undefined)?.messages,
+	).toMatchObject([
+		{
+			content: [
+				{ type: "image", source: { media_type: "image/png", data: "aW1n" } },
+				{ text: "Photo?" },
+			],
+		},
+		{
+			content: [
+				{
+					type: "document",
+					source: { media_type: "application/pdf", data: "cGRm" },
+				},
+				{ text: "Document?" },
+			],
+		},
+	]);
+	intercept({ output: "Answer" });
+	await new FalChatProvider().generateResponse("", messages);
+	expect(calls[0]?.url).toBe("https://fal.run/openrouter/router/vision");
+	expect(await calls[0]?.json()).toMatchObject({
+		image_urls: ["data:image/png;base64,aW1n"],
+		pdf_urls: ["data:application/pdf;base64,cGRm"],
+	});
+});

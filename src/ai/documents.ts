@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
 	createPartFromUri,
 	createUserContent,
@@ -5,16 +6,22 @@ import {
 } from "@google/genai";
 import { toFile } from "openai";
 import { log, summarizeError } from "../logger.ts";
-import { abortableDelay, withCleanupDeadline } from "../operation-deadline.ts";
+import {
+	abortableDelay,
+	currentOperationSignal,
+	withCleanupDeadline,
+} from "../operation-deadline.ts";
+import { buildChatProvider } from "../providers/index.ts";
+import { createDeepSeekClient } from "./deepseek-client.ts";
 import { createGoogleClient } from "./google-client.ts";
 import { getOpenAIClient, openaiReasoningConfig } from "./openai-client.ts";
 import {
+	requiredProviderSettings,
+	resolveDocumentModel,
 	resolveDocumentProvider,
-	resolveGeminiDocumentModel,
-	resolveOpenAIDocumentModel,
 	supportProviderHasKey,
 } from "./platform.ts";
-import { measuredRetry } from "./provider-usage.ts";
+import { measuredRetry, withUsageContext } from "./provider-usage.ts";
 
 const MAX_POLL_ATTEMPTS = 30;
 const POLL_INTERVAL_MS = 1000;
@@ -65,10 +72,10 @@ async function analyzePdfWithGemini(
 		}
 
 		const response = await measuredRetry(
-			`gemini:${resolveGeminiDocumentModel()}`,
+			`gemini:${resolveDocumentModel()}`,
 			() =>
 				client.models.generateContent({
-					model: resolveGeminiDocumentModel(),
+					model: resolveDocumentModel(),
 					contents: createUserContent([
 						createPartFromUri(
 							file.uri ?? "",
@@ -97,45 +104,69 @@ async function analyzePdfWithGemini(
 	}
 }
 
-async function analyzePdfWithOpenAI(
+const unreadablePdf = "[NO_READABLE_PDF_CONTENT]";
+
+async function analyzePdfWithResponses(
+	provider: "openai" | "deepseek",
 	filePath: string,
 	userRequest?: string,
+	purpose:
+		| "rich_layout_recognition"
+		| "text_recognition" = "rich_layout_recognition",
 ): Promise<string> {
-	const client = getOpenAIClient();
-	const uploaded = await client.files.create({
+	const deepseek = provider === "deepseek";
+	const client = deepseek ? createDeepSeekClient() : getOpenAIClient();
+	const model = resolveDocumentModel();
+	let prompt = analyzePdfPrompt(userRequest);
+	if (deepseek) {
+		prompt += ` If the entire attachment has no readable content, return exactly ${unreadablePdf}. Do not use this status if only the requested detail is missing.`;
+		if (purpose === "text_recognition")
+			prompt +=
+				" This is a text-only extraction. No figures are available for inspection.";
+	}
+	// DeepSeek parses during upload and requires purpose before the file.
+	const upload = {
+		...(deepseek
+			? {
+					purpose,
+					expires_after: { anchor: "created_at", seconds: 3600 },
+				}
+			: { purpose: "user_data" }),
 		file: await toFile(Bun.file(filePath).stream(), "document.pdf", {
 			type: "application/pdf",
 		}),
-		purpose: "user_data",
-	});
+	};
+	const uploaded = await client.files.create(
+		upload as Parameters<typeof client.files.create>[0],
+	);
 
 	try {
 		const response = await measuredRetry(
-			`openai:${resolveOpenAIDocumentModel()}`,
+			`${provider}:${model}`,
 			() =>
 				client.responses.create({
-					model: resolveOpenAIDocumentModel(),
+					model,
 					input: [
 						{
 							role: "user",
 							content: [
 								{ type: "input_file", file_id: uploaded.id },
-								{ type: "input_text", text: analyzePdfPrompt(userRequest) },
+								{ type: "input_text", text: prompt },
 							],
 						},
 					],
-					...openaiReasoningConfig(resolveOpenAIDocumentModel()),
+					...(deepseek ? { store: false } : openaiReasoningConfig(model)),
 				}),
 			"document",
 		);
 		const text = response.output_text?.trim();
-		if (!text) throw new Error("OpenAI returned an empty PDF analysis");
+		if (!text) throw new Error(`${provider} returned an empty PDF analysis`);
 		return text;
 	} finally {
 		await withCleanupDeadline(() => client.files.delete(uploaded.id)).catch(
 			(error) => {
 				log.warn(
-					"[analyzePdf] Failed to delete uploaded OpenAI file:",
+					`[analyzePdf] Failed to delete uploaded ${provider} file:`,
 					summarizeError(error),
 				);
 			},
@@ -148,18 +179,49 @@ export async function analyzePdf(
 	userRequest?: string,
 ): Promise<string> {
 	const provider = resolveDocumentProvider();
-	if (!supportProviderHasKey(provider)) {
+	if (provider === "none")
+		throw new Error("No PDF analysis provider configured");
+	if (!supportProviderHasKey(provider))
 		throw new Error(
-			provider === "openai"
-				? "OPENAI_API_KEY is required for PDF analysis"
-				: "GOOGLE_API_KEY is required for PDF analysis",
+			`${requiredProviderSettings(provider).join(" and ")} is required for PDF analysis`,
 		);
+	if (provider === "gemini") return analyzePdfWithGemini(filePath, userRequest);
+	if (provider === "openai" || provider === "deepseek") {
+		const notes = await analyzePdfWithResponses(
+			provider,
+			filePath,
+			userRequest,
+		);
+		if (provider === "openai" || notes !== unreadablePdf) return notes;
+
+		// The layout parser can miss even selectable text in a sparse PDF.
+		// Retry once with text extraction only, after removing the first upload.
+		currentOperationSignal()?.throwIfAborted();
+		const text = await analyzePdfWithResponses(
+			provider,
+			filePath,
+			userRequest,
+			"text_recognition",
+		);
+		if (text === unreadablePdf)
+			throw new Error("DeepSeek could not extract readable PDF content");
+		return `[Text-only PDF extraction. Figures could not be verified.]\n${text}`;
 	}
-
-	const text =
-		provider === "openai"
-			? await analyzePdfWithOpenAI(filePath, userRequest)
-			: await analyzePdfWithGemini(filePath, userRequest);
-
-	return text;
+	const adapter = buildChatProvider(provider, resolveDocumentModel());
+	const data = await readFile(filePath, {
+		encoding: "base64",
+		signal: currentOperationSignal(),
+	});
+	const text = await withUsageContext({ operation: "document" }, () =>
+		adapter.generateResponse("", [
+			{
+				role: "user",
+				content: analyzePdfPrompt(userRequest),
+				mediaAttachment: { mimeType: "application/pdf", data },
+			},
+		]),
+	);
+	if (!text.trim())
+		throw new Error(`${provider} returned an empty PDF analysis`);
+	return text.trim();
 }

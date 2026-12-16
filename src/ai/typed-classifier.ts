@@ -8,6 +8,7 @@ import {
 } from "../operation-deadline.ts";
 import type { GroupSocialDecision } from "./classifiers.ts";
 import { evaluateWithDecisions } from "./decisions-classifier.ts";
+import { evaluateWithDeepSeek } from "./deepseek-classifier.ts";
 import { getOpenAIClient } from "./openai-client.ts";
 import {
 	DEFAULT_OPENAI_CLASSIFIER_MODEL,
@@ -120,6 +121,8 @@ export async function evaluateTypedQuestions(
 	questions: ClassifierQuestions,
 ): Promise<unknown> {
 	switch (resolveClassifierProvider()) {
+		case "deepseek":
+			return evaluateWithDeepSeek(state, questions);
 		case "openai-decisions":
 			return evaluateWithDecisions(state, questions);
 		case "typesafe":
@@ -246,7 +249,7 @@ export async function classifyWithTypedProvider(
 		};
 	}
 
-	// Jev keeps its independent addressing and action questions.
+	// Flash and Jev use independent addressing and action questions.
 	const result = groupResponse.safeParse(
 		await evaluateTypedQuestions(state, {
 			addressing: {
