@@ -15,7 +15,7 @@ COPY src/ ./src/
 
 # Create writable directories and empty runtime data files,
 # owned by the unprivileged `bun` user shipped with the base image
-RUN mkdir -p memory/sensory memory/episodes audios logs \
+RUN mkdir -p .env.d memory/sensory memory/episodes audios logs \
     && echo '[]' > memory/semantic.json \
     && chown -R bun:bun /app
 

@@ -87,5 +87,9 @@ export interface ChannelRunner {
 export interface ChannelRuntime {
 	delivery: MessagingPort;
 	/** Signal readiness after channel initialization, including asynchronous recovery. */
-	start(health: RuntimeHealth, onReady?: () => void): Promise<ChannelRunner>;
+	start(
+		health: RuntimeHealth,
+		onReady?: () => void,
+		restart?: () => void,
+	): Promise<ChannelRunner>;
 }

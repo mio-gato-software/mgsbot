@@ -3,11 +3,14 @@ services:
     build: .
     restart: unless-stopped
     volumes:
-      # The app re-reads ./.env at startup (loadEnvIntoProcess in index.ts),
-      # so the bind mount is the single source of env config; `env_file`
-      # would be redundant with it.
+      # The app reads base settings from .env at startup. Owner overrides
+      # and credentials persist in a separate volume outside memory.
       - ./.env:/app/.env:ro
+      - private-settings:/app/.env.d
       - ./memory:/app/memory
       - ./audios:/app/audios
       - ./logs:/app/logs
     # Liveness is inherited from the HEALTHCHECK instruction in the Dockerfile.
+
+volumes:
+  private-settings:

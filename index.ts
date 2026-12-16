@@ -8,10 +8,12 @@ import {
 	validateProviderConfiguration,
 } from "./src/provider-options.ts";
 import { requireImageRuntime } from "./src/runtime-check.ts";
+import { openSettings } from "./src/settings/store.ts";
 import { loadEnvIntoProcess, parseEnvFile } from "./src/utils.ts";
 
 // --- Load .env manually (compiled binaries may not auto-load it) ---
 
+const launchEnv = { ...process.env };
 loadEnvIntoProcess();
 
 const channelIndex = process.argv.indexOf("--channel");
@@ -127,6 +129,9 @@ if (initProfile || showProfile || syncProfile || initRules || showRules) {
 	process.exit(0);
 }
 
+let settings =
+	channel === "telegram" ? openSettings({ ...process.env }) : undefined;
+settings?.apply();
 if (process.argv.includes("--show-providers")) {
 	const { errors, warnings } = validateProviderConfiguration();
 	for (const warning of findEnvCaseMismatches(Object.keys(parseEnvFile())))
@@ -145,9 +150,16 @@ requireImageRuntime();
 // --- Setup wizard check (before any bot imports that need env vars) ---
 
 const forceSetup = process.argv.includes("--setup");
+const settingsOnly = Boolean(
+	!forceSetup &&
+		settings &&
+		Number(process.env.OWNER_USER_ID) > 0 &&
+		!hasAnyAiKey(),
+);
 const needsSetup =
 	forceSetup ||
-	(channel === "telegram" && (!process.env.BOT_TOKEN || !hasAnyAiKey()));
+	(channel === "telegram" &&
+		(!process.env.BOT_TOKEN || (!settingsOnly && !hasAnyAiKey())));
 
 if (needsSetup) {
 	if (!forceSetup && !process.stdin.isTTY) {
@@ -160,38 +172,61 @@ if (needsSetup) {
 	await runSetupWizard({ startAfterSave: !forceSetup });
 	if (forceSetup) process.exit(0);
 	loadEnvIntoProcess();
+	settings =
+		channel === "telegram" ? openSettings({ ...process.env }) : undefined;
+	settings?.apply();
 }
 
 const { isBrowserbaseEnabled } = await import("./src/web-content.ts");
-if (!hasAnyAiKey()) {
+if (!settingsOnly && !hasAnyAiKey()) {
 	throw new Error(
 		"Set a chat provider key such as DEEPSEEK_API_KEY, OPENAI_API_KEY or GOOGLE_API_KEY.",
 	);
 }
 
-const providerValidation = validateProviderConfiguration();
-if (providerValidation.errors.length > 0) {
-	log.error(formatProviderConfigurationFailure(providerValidation));
-	process.exit(1);
+if (!settingsOnly) {
+	const providerValidation = validateProviderConfiguration();
+	if (providerValidation.errors.length > 0) {
+		log.error(formatProviderConfigurationFailure(providerValidation));
+		process.exit(1);
+	}
+	for (const warning of providerValidation.warnings) {
+		log.warn(`[startup] ${warning}`);
+	}
+	for (const warning of findEnvCaseMismatches(Object.keys(parseEnvFile()))) {
+		log.warn(`[startup] ${warning}`);
+	}
+	for (const line of formatProviderStartupSummary()) {
+		log.info(line);
+	}
+	log.info(
+		`[startup] Web pages: ${isBrowserbaseEnabled() ? "Browserbase Fetch (direct reader fallback)" : "direct reader"}; renderer: ${browserProvider()}`,
+	);
 }
-for (const warning of providerValidation.warnings) {
-	log.warn(`[startup] ${warning}`);
-}
-for (const warning of findEnvCaseMismatches(Object.keys(parseEnvFile()))) {
-	log.warn(`[startup] ${warning}`);
-}
-for (const line of formatProviderStartupSummary()) {
-	log.info(line);
-}
-log.info(
-	`[startup] Web pages: ${isBrowserbaseEnabled() ? "Browserbase Fetch (direct reader fallback)" : "direct reader"}; renderer: ${browserProvider()}`,
-);
-
 const runtime =
 	channel === "telegram"
-		? (await import("./src/adapters/telegram/index.ts")).telegramRuntime()
+		? (await import("./src/adapters/telegram/index.ts")).telegramRuntime(
+				settings,
+				settingsOnly,
+			)
 		: channel === "whatsapp"
 			? (await import("./src/adapters/whatsapp/index.ts")).whatsappRuntime()
 			: (await import("./src/adapters/console/index.ts")).consoleRuntime();
 const { startApplication } = await import("./src/bootstrap.ts");
-await startApplication(runtime);
+// Re-exec after the queue and background work have drained. Reload the original
+// environment, never the old overlay, so a removed credential stays removed.
+const execve = process.execve;
+const restart =
+	settings && process.platform !== "win32" && execve
+		? () =>
+				execve(
+					process.execPath,
+					[
+						process.execPath,
+						...process.execArgv,
+						...process.argv.slice(Bun.main.startsWith("/$bunfs/") ? 2 : 1),
+					],
+					launchEnv,
+				)
+		: undefined;
+await startApplication(runtime, { settingsOnly, restart });

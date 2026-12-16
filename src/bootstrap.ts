@@ -30,8 +30,15 @@ const { initMemoryDirs, reembedStaleMemory, runExtractionHealthCheck } =
 	await import("./memory/index.ts");
 const { initPersonality } = await import("./personality.ts");
 
-export async function startApplication(channel: ChannelRuntime) {
+export async function startApplication(
+	channel: ChannelRuntime,
+	{
+		settingsOnly = false,
+		restart,
+	}: { settingsOnly?: boolean; restart?: () => never } = {},
+) {
 	const health = new RuntimeHealth();
+	const durable = capabilities.durableMemory && !settingsOnly;
 	const { delivery } = channel;
 	setAlertSink(async (text) => {
 		const policy = access();
@@ -46,7 +53,7 @@ export async function startApplication(channel: ChannelRuntime) {
 	await runMemoryBackup();
 	const { loadConfig } = await import("./config.ts");
 	loadConfig();
-	if (capabilities.durableMemory) {
+	if (durable) {
 		await initEmbeddingCache();
 		await reembedStaleMemory().catch((err) => {
 			log.error("[reembed] Startup embedding migration failed:", err);
@@ -58,13 +65,19 @@ export async function startApplication(channel: ChannelRuntime) {
 
 	const SHUTDOWN_TIMEOUT_MS = 10000;
 	let shuttingDown = false;
-	const runner = await channel.start(health, () => {
-		if (health.isStopping()) return;
-		void backgroundTasks.run("provider-startup", async () => {
-			const notice = formatAutomaticProviderAlert();
-			if (notice) await alertOwner("provider-startup", notice);
-		});
-	});
+	const runner = await channel.start(
+		health,
+		() => {
+			if (health.isStopping()) return;
+			void backgroundTasks.run("provider-startup", async () => {
+				const notice = settingsOnly
+					? "Falta una clave de IA. Abre /config en este chat para agregarla."
+					: formatAutomaticProviderAlert();
+				if (notice) await alertOwner("provider-startup", notice);
+			});
+		},
+		restart ? () => void shutdown("settings saved", 0, restart) : undefined,
+	);
 	runner.task()?.then(
 		() => shutdown("channel closed"),
 		(error) => {
@@ -80,10 +93,10 @@ export async function startApplication(channel: ChannelRuntime) {
 		},
 		true,
 	);
-	if (capabilities.durableMemory)
+	if (durable)
 		backgroundTasks.every("embedding-cache", 60_000, flushEmbeddingCache);
 	backgroundTasks.every("backup", 3_600_000, () => runMemoryBackup());
-	if (capabilities.durableMemory) {
+	if (durable) {
 		backgroundTasks.every(
 			"promotion-retry",
 			3_600_000,
@@ -102,15 +115,16 @@ export async function startApplication(channel: ChannelRuntime) {
 		}
 	}
 	if (
+		!settingsOnly &&
 		capabilities.proactive &&
 		delivery.capabilities.proactive &&
 		process.env.ENABLE_FOLLOW_UPS === "true"
-	) {
+	)
 		backgroundTasks.every("follow-ups", 60_000, () =>
 			checkAndSendFollowUps(delivery, isBotOff, isSleepingHour),
 		);
-	}
 	if (
+		!settingsOnly &&
 		capabilities.proactive &&
 		delivery.capabilities.proactive &&
 		process.env.ENABLE_CHECK_INS === "true"
@@ -125,6 +139,7 @@ export async function startApplication(channel: ChannelRuntime) {
 	}
 
 	if (
+		!settingsOnly &&
 		capabilities.agenda &&
 		delivery.capabilities.scheduled &&
 		process.env.ENABLE_COMMITMENTS !== "false"
@@ -148,14 +163,22 @@ export async function startApplication(channel: ChannelRuntime) {
 	}
 
 	const { groupNews } = await import("./group-news.ts");
-	if (capabilities.proactive && delivery.capabilities.proactive)
+	if (
+		!settingsOnly &&
+		capabilities.proactive &&
+		delivery.capabilities.proactive
+	)
 		backgroundTasks.every("group-news", 60_000, () =>
 			groupNews.tick(delivery, isBotOff, isSleepingHour),
 		);
 
 	// --- Graceful shutdown ---
 
-	async function shutdown(signal: string, exitCode = 0): Promise<void> {
+	async function shutdown(
+		signal: string,
+		exitCode = 0,
+		relaunch?: () => never,
+	): Promise<void> {
 		if (shuttingDown) return;
 		shuttingDown = true;
 		log.info(`[shutdown] Received ${signal}, shutting down gracefully...`);
@@ -174,10 +197,11 @@ export async function startApplication(channel: ChannelRuntime) {
 		try {
 			await runner.stop();
 			await backgroundTasks.close();
-			if (capabilities.durableMemory) await flushEmbeddingCache();
+			if (durable) await flushEmbeddingCache();
 			await removeRuntimeHeartbeat();
 			log.info("[shutdown] Background work drained. Goodbye.");
 			clearTimeout(watchdog);
+			relaunch?.();
 			process.exit(exitCode);
 		} catch (err) {
 			log.error("[shutdown] Error during shutdown:", err);

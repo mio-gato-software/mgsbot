@@ -1,7 +1,7 @@
 import type { Bot } from "grammy";
 import { errorSummary } from "../../alerts.ts";
 import { setBotOff } from "../../bot-state.ts";
-import { log } from "../../logger.ts";
+
 import {
 	decayConfidence,
 	loadSensory,
@@ -44,8 +44,6 @@ export function registerCommands(bot: Bot): void {
 		const providerArg = parts[0]?.toLowerCase() ?? "";
 		const modelArg =
 			parts.length > 1 ? parts.slice(1).join(" ").trim() : undefined;
-
-		log.info(`[provider] Command received: "${matchStr}" from ${ctx.from?.id}`);
 
 		if (!providerArg) {
 			const info = getChatProviderInfo();
@@ -141,7 +139,9 @@ export function registerCommands(bot: Bot): void {
 				"*Comandos disponibles:*",
 				"",
 				"/help — Mostrar esta lista de comandos",
-				"/provider — Ver o cambiar el proveedor de chat",
+				"/config — Configurar el bot y ver qué falta",
+				"/key — Agregar o quitar claves con el asistente",
+				"/provider — Cambiar el chat hasta el próximo reinicio",
 				"/on — Encender el bot",
 				"/off — Apagar el bot",
 				...(capabilities.durableMemory

@@ -84,6 +84,11 @@ import { cleanupFile, downloadImage } from "./media.ts";
 import { timeoutReply } from "./notices.ts";
 
 export interface ConversationOptions {
+	/** A trusted channel may offer help and uncommitted previews on an authenticated private turn. */
+	privateHelp?: {
+		instructions: string;
+		respond(text: string): Promise<boolean>;
+	};
 	mentionType?: MentionType;
 	botOff?: boolean;
 	isSleepingHour?: boolean;
@@ -470,8 +475,13 @@ export async function processConversation(
 			)
 				reactionRule = rule;
 			const renderedFactIds = new Set<string>();
+			const help =
+				!ctx.group && ctx.human && turn.source === "authored"
+					? options.privateHelp
+					: undefined;
 			const systemPrompt =
 				(await dependencies.assemble(promptCtx, renderedFactIds)) +
+				(help?.instructions ?? "") +
 				(options.groupBacklog
 					? "\nYou are catching up on delayed group messages. Write one short, natural text reply weaving together the main points addressed to you. Prioritize what still matters now, including the latest call. Keep speakers distinct. Avoid a list, a turn-by-turn recap, or speculation about why you were away. Ignore exchanges between other people. If nothing needs an answer, return [SILENCE]. No actions were taken. Ask for a fresh individual request if someone still wants a task or preference changed."
 					: "") +
@@ -538,6 +548,7 @@ export async function processConversation(
 					trackBackground("chat-log", logBotMessage(chatId, notice));
 				},
 			});
+			if (!deferred && help && (await help.respond(responseText))) return true;
 			if (reviewDraft && !deferred) {
 				const plan = parseResponse(responseText, {
 					allowImages: shouldGenImage || allowPhotoRequest,

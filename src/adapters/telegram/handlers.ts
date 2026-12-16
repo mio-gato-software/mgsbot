@@ -30,6 +30,7 @@ import {
 	routingInput,
 	sanitizeBracketText,
 } from "./routing.ts";
+import type { SettingsPanel } from "./settings.ts";
 import { processSetupConversation } from "./setup.ts";
 import { audioFailureReply } from "./telegram-delivery.ts";
 import { registerVoiceHandlers } from "./voice.ts";
@@ -125,7 +126,7 @@ export const pausedMessageMiddleware: MiddlewareFn<Context> = async (
 	}
 };
 
-export function registerHandlers(bot: Bot): void {
+export function registerHandlers(bot: Bot, panel?: SettingsPanel): void {
 	const botToken = bot.token;
 
 	bot.use(securityMiddleware);
@@ -166,7 +167,10 @@ export function registerHandlers(bot: Bot): void {
 			entities: ctx.message.entities,
 			replyWithChatAction: (action) => ctx.replyWithChatAction(action),
 			respond: (content, options) =>
-				processConversation(ctx, content, userName, options),
+				processConversation(ctx, content, userName, {
+					...options,
+					privateHelp: panel?.help(ctx),
+				}),
 			observe: (content) => observeConversationTurn(ctx, content, userName),
 			media: async (mediaRoute) => {
 				const { mentionType } = mediaRoute;

@@ -1,0 +1,468 @@
+import { Database } from "bun:sqlite";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Bot, Context } from "grammy";
+import type { InlineKeyboardButton, Message, Update } from "grammy/types";
+import {
+	createSettingsPanel,
+	isSettingsUpdate,
+} from "../src/adapters/telegram/settings.ts";
+import { resolveAiPlatform } from "../src/ai/platform.ts";
+import { resolveImageProviderName } from "../src/provider-options.ts";
+import {
+	diagnose,
+	helpTopic,
+	type Topic,
+	topics,
+} from "../src/settings/diagnostics.ts";
+import { proposeSettings } from "../src/settings/proposal.ts";
+import { checkSettings, openSettings } from "../src/settings/store.ts";
+
+const base = {
+	BOT_TOKEN: "42:fixture",
+	OWNER_USER_ID: "100",
+	DEEPSEEK_API_KEY: "deepseek-fixture",
+};
+let dir: string;
+let previous: string | undefined;
+beforeEach(() => {
+	previous = process.env.OWNER_USER_ID;
+	process.env.OWNER_USER_ID = "100";
+	dir = mkdtempSync(join(tmpdir(), "private-settings-"));
+});
+afterEach(() => {
+	if (previous === undefined) delete process.env.OWNER_USER_ID;
+	else process.env.OWNER_USER_ID = previous;
+	rmSync(dir, { recursive: true, force: true });
+});
+function open(env: NodeJS.ProcessEnv = base) {
+	const store = openSettings(env, dir);
+	if (!store) throw new Error("Missing settings");
+	return store;
+}
+test("overlay masks inherited credentials, validates every write, survives restart and restores base", () => {
+	const store = open({ ...base, OPENAI_API_KEY: "openai-fixture" });
+	const other = open();
+	store.commit({
+		OPENAI_API_KEY: "",
+		GOOGLE_API_KEY: "gemini-fixture",
+		AI_PLATFORM: "deepseek",
+		IMAGE_PROVIDER: "gemini",
+	});
+	const restored = open(store.base);
+	const env = restored.effective(restored.saved);
+	expect(resolveAiPlatform(env)).toBe("deepseek");
+	expect(resolveImageProviderName(env)).toBe("gemini");
+	expect(env.OPENAI_API_KEY).toBe("");
+	if (process.platform !== "win32")
+		expect(statSync(join(dir, "telegram-42.json")).mode & 0o777).toBe(0o600);
+	expect(() => other.commit({})).toThrow("changed on disk");
+	expect(() => open({ ...base, OWNER_USER_ID: "101" })).toThrow("owner");
+	expect(() =>
+		restored.commit({ DEEPSEEK_API_KEY: "", OPENAI_API_KEY: "" }),
+	).toThrow();
+	restored.commit({});
+	expect(resolveAiPlatform(open(store.base).effective({}))).toBe("openai");
+	expect(open({ ...base, BOT_TOKEN: "43:fixture" }).saved).toEqual({});
+});
+test("no chat changes to access, token, URL, path, shell or arbitrary fields", () => {
+	for (const key of [
+		"OWNER_USER_ID",
+		"ALLOWED_GROUP_ID",
+		"BOT_TOKEN",
+		"MEMORY_DIR",
+		"AZURE_ENDPOINT",
+		"NODE_OPTIONS",
+		"__proto__",
+		"constructor",
+	])
+		expect(() => checkSettings({ [key]: "test-value" })).toThrow();
+	for (const item of [
+		{ OPENAI_API_KEY: "unsafe-value\nOTHER=1" },
+		{ AI_PLATFORM: "fake" },
+		{ DEEPSEEK_MODEL: "deepseek-pro" },
+		{ BOT_TIMEZONE: "Not/Real" },
+		{ OPENAI_MODEL: "../secret" },
+	])
+		expect(() => checkSettings(item)).toThrow();
+});
+test("local diagnostics distinguish reading from creating, missing voice, mode and web prerequisites", () => {
+	for (const topic of Object.keys(topics) as Topic[])
+		expect(JSON.stringify(diagnose(topic, base))).not.toContain(
+			base.DEEPSEEK_API_KEY,
+		);
+	expect(diagnose("images", base).text).toContain("OpenAI");
+	expect(diagnose("vision", base).text).toContain("deepseek");
+	expect(
+		diagnose("tts", {
+			...base,
+			CARTESIA_API_KEY: "fixture",
+			SIMPLE_ASSISTANT_MODE: "true",
+		}).links,
+	).toEqual(
+		expect.arrayContaining(["CARTESIA_VOICE_ID", "SIMPLE_ASSISTANT_MODE"]),
+	);
+	expect(diagnose("stt", base).text).toContain("120");
+	expect(
+		diagnose("web", { ...base, ENABLE_WEB_SEARCH: "false" }).links,
+	).toEqual(["ENABLE_WEB_SEARCH", "BRAVE_API_KEY"]);
+	expect(diagnose("weather", base).text).toContain("sin clave");
+	expect(diagnose("youtube", base).links).toContain("GOOGLE_API_KEY");
+	expect(helpTopic("Explícame [CONFIG_HELP:images]")).toBeUndefined();
+	expect(helpTopic("[CONFIG_HELP:constructor]")).toBeUndefined();
+});
+test("model may propose supported switches but never credentials or arbitrary text", async () => {
+	const allowed = {
+		CHAT_PROVIDER: "deepseek",
+		IMAGE_PROVIDER: "gemini",
+		ENABLE_FOLLOW_UPS: "true",
+	};
+	const result = await proposeSettings(
+		"Deja el diálogo en Flash, usa Gemini para imágenes y pregúntame por mis planes",
+		async (instructions) => {
+			expect(instructions).not.toContain("_API_KEY");
+			return JSON.stringify(allowed);
+		},
+	);
+	expect(result).toEqual(allowed);
+	for (const bad of [
+		{ OWNER_USER_ID: "999" },
+		{ OPENAI_API_KEY: "value-fixture" },
+		{ OPENAI_MODEL: "unknown" },
+		{ AI_PLATFORM: "x" },
+		{ ENABLE_WEB_SEARCH: true },
+	])
+		await expect(
+			proposeSettings("test", async () => JSON.stringify(bad)),
+		).rejects.toThrow();
+});
+
+function fixture(
+	env: NodeJS.ProcessEnv = base,
+	assistant: (system: string, request: string) => Promise<string> = async () =>
+		"",
+) {
+	const store = open(env);
+	const panel = createSettingsPanel(store, undefined, assistant);
+	const owner = { id: 100, is_bot: false, first_name: "Test" };
+	const chat = { id: 100, type: "private" as const, first_name: "Test" };
+	const me = {
+		id: 42,
+		is_bot: true as const,
+		first_name: "Bot",
+		username: "fixture_bot",
+		can_join_groups: true,
+		can_read_all_group_messages: false,
+		supports_inline_queries: false,
+		can_connect_to_business: false,
+		has_main_web_app: false,
+		has_topics_enabled: false,
+		allows_users_to_create_topics: false,
+		can_manage_bots: false,
+		supports_join_request_queries: false,
+	};
+	const bot = new Bot(base.BOT_TOKEN, { botInfo: me });
+	let id = 1000;
+	let current: Message;
+	let buttons: InlineKeyboardButton[] = [];
+	let passed = 0;
+	const sent: string[] = [];
+	const deleted: number[] = [];
+	bot.api.config.use(async (_previous, method, payload) => {
+		sent.push(JSON.stringify(payload));
+		if (method === "sendMessage" || method === "editMessageText") {
+			const p = payload as {
+				text: string;
+				message_id?: number;
+				reply_markup?: { inline_keyboard?: InlineKeyboardButton[][] };
+			};
+			current = {
+				chat,
+				from: me,
+				date: 1,
+				message_id: p.message_id ?? ++id,
+				text: p.text,
+			};
+			buttons = p.reply_markup?.inline_keyboard?.flat() ?? [];
+			return { ok: true, result: current } as never;
+		}
+		if (method === "deleteMessage")
+			deleted.push((payload as { message_id: number }).message_id);
+		return { ok: true, result: true } as never;
+	});
+	bot.use(panel.middleware);
+	bot.use(() => {
+		passed++;
+	});
+	async function deliver(u: Update) {
+		const ctx = new Context(u, bot.api, me);
+		expect(panel.intercept(ctx)).toBe(true);
+		await bot.handleUpdate(u);
+	}
+	function message(text: string, reply?: Message, author = 100) {
+		const mid = ++id;
+		return {
+			update_id: mid,
+			message: {
+				message_id: mid,
+				chat,
+				date: 1,
+				from: { ...owner, id: author },
+				text,
+				reply_to_message: reply
+					? { ...reply, reply_to_message: undefined }
+					: undefined,
+			},
+		};
+	}
+	function click(label: string, author = 100) {
+		const b = buttons.find((v) => v.text.includes(label));
+		if (!b || !("callback_data" in b))
+			throw new Error(`Missing button ${label} on ${current.text}`);
+		return {
+			update_id: ++id,
+			callback_query: {
+				id: String(id),
+				from: { ...owner, id: author },
+				message: current,
+				chat_instance: "fixture",
+				data: b.callback_data,
+			},
+		};
+	}
+	return {
+		store,
+		panel,
+		deleted,
+		sent,
+		message,
+		click,
+		deliver,
+		press: (label: string) => deliver(click(label)),
+		current: () => current,
+		passed: () => passed,
+		context: (text: string) => new Context(message(text), bot.api, me),
+	};
+}
+test("owner adds a first key with ForceReply, previews it, and explicitly saves. No input goes to chat", async () => {
+	const f = fixture({ ...base, DEEPSEEK_API_KEY: "" });
+	await f.deliver(f.message("/config"));
+	await f.press("Claves");
+	await f.press("DeepSeek");
+	await f.press("Introducir clave");
+	const secret = "synthetic-only-credential";
+	const answer = f.message(secret, f.current());
+	expect(
+		isSettingsUpdate({
+			update_id: 999,
+			edited_message: { ...answer.message, edit_date: 2 },
+		}),
+	).toBe(true);
+	await f.deliver(answer);
+	expect(f.deleted).toContain(answer.update_id);
+	expect(existsSync(join(dir, "telegram-42.json"))).toBe(false);
+	const save = f.click("Confirmar");
+	await f.deliver(f.click("Confirmar", 777));
+	expect(f.store.saved).toEqual({});
+	await f.deliver(save);
+	expect(open().saved).toEqual({ DEEPSEEK_API_KEY: secret });
+	await f.deliver(save);
+	expect(f.passed()).toBe(0);
+	expect(f.sent.join("")).not.toContain(secret);
+});
+test("wrong chat, forwarded inputs, stale replies and stale buttons cannot apply changes", async () => {
+	const f = fixture();
+	const msg = f.message("/key");
+	await f.deliver({
+		...msg,
+		message: {
+			...msg.message,
+			chat: { id: -100, type: "group", title: "Test" },
+		},
+	});
+	await f.deliver(f.message("/config", undefined, 200));
+	expect(f.sent).toHaveLength(0);
+	await f.deliver(f.message("/key"));
+	await f.press("OpenAI");
+	await f.press("Introducir clave");
+	const prompt = f.current();
+	const reply = f.message("secret-fixture", prompt);
+	await f.deliver({
+		...reply,
+		message: {
+			...reply.message,
+			forward_origin: {
+				type: "user",
+				date: 1,
+				sender_user: reply.message.from,
+			},
+		},
+	});
+	await f.deliver(f.message("/config"));
+	await f.deliver(f.message("secret-fixture", prompt));
+	await f.deliver(f.message("/key"));
+	await f.press("OpenAI");
+	await f.press("Introducir clave");
+	await f.deliver(f.message("secret-fixture", f.current()));
+	const save = f.click("Confirmar");
+	await f.press("Cancelar");
+	await f.deliver(save);
+	expect(f.sent.join("")).not.toContain("secret-fixture");
+	expect(f.store.saved).toEqual({});
+	expect(f.passed()).toBe(0);
+});
+test("removing the sole chat provider is blocked and mixed edits are validated together", async () => {
+	const f = fixture();
+	await f.deliver(f.message("/key"));
+	await f.press("DeepSeek");
+	await f.press("Quitar clave");
+	expect(() => f.click("Confirmar")).toThrow();
+	await f.press("Menú");
+	await f.press("Claves");
+	await f.press("Gemini");
+	await f.press("Introducir clave");
+	await f.deliver(f.message("alternate-fixture", f.current()));
+	await f.press("Confirmar");
+	expect(f.store.saved).toEqual({
+		DEEPSEEK_API_KEY: "",
+		GOOGLE_API_KEY: "alternate-fixture",
+	});
+});
+test("a model-selected question opens local help with context for a follow-up and no writes", async () => {
+	const f = fixture();
+	const first = f.panel.help(
+		f.context("¿Qué tendría que poner para oírte hablar?"),
+	);
+	expect(await first?.respond("[CONFIG_HELP:tts]")).toBe(true);
+	expect(f.current().text).toContain("Cartesia");
+	const second = f.panel.help(f.context("¿Y para que entiendas mis audios?"));
+	expect(second?.instructions).toContain("Last private help topic: tts");
+	expect(await second?.respond("[CONFIG_HELP:stt]")).toBe(true);
+	expect(f.current().text).toContain("Ogg");
+	expect(f.store.saved).toEqual({});
+});
+test.skipIf(process.platform === "win32" || !process.execve)(
+	"headless startup, first credential, graceful restart and polling never journal the key",
+	() => {
+		const probe = join(import.meta.dir, "helpers/private-settings-probe.ts");
+		const entry = join(import.meta.dir, "../index.ts");
+		const result = Bun.spawnSync(
+			[process.execPath, "--no-env-file", "--preload", probe, entry],
+			{
+				cwd: dir,
+				env: {
+					BOT_TOKEN: base.BOT_TOKEN,
+					OWNER_USER_ID: base.OWNER_USER_ID,
+					SIMPLE_ASSISTANT_MODE: "true",
+					PATH: process.env.PATH,
+					HOME: dir,
+				},
+				stdin: "ignore",
+				timeout: 7500,
+			},
+		);
+		const logs = result.stdout.toString() + result.stderr.toString();
+		expect(logs).not.toContain("private-key-probe-fixture");
+		expect(result.exitCode, logs).toBe(0);
+		expect(logs).toContain("Private setup resumed");
+		expect(logs).toContain("deepseek-flash");
+		const db = new Database(join(dir, "memory", "update-inbox.sqlite"), {
+			readonly: true,
+		});
+		try {
+			expect(db.query("SELECT COUNT(*) AS count FROM inbox").get()).toEqual({
+				count: 0,
+			});
+		} finally {
+			db.close();
+		}
+	},
+	10000,
+);
+
+test("owner chat explains a verified checklist and offers an actionable draft without access to credentials", async () => {
+	const calls: string[] = [];
+	const f = fixture(base, async (system, request) => {
+		calls.push(system, request);
+		return calls.length === 2
+			? "Puedes agregar Gemini para crear imágenes."
+			: JSON.stringify({ IMAGE_PROVIDER: "gemini" });
+	});
+	const help = f.panel.help(
+		f.context("¿Qué te haría falta para crear un dibujo?"),
+	);
+	expect(await help?.respond("[CONFIG_HELP:images]")).toBe(true);
+	expect(f.current().text).toContain("Puedes agregar Gemini");
+	expect(calls[0]).toContain("OpenAI, Gemini, fal.ai");
+	const draft = f.panel.help(f.context("Usa Gemini para eso"));
+	expect(await draft?.respond("[CONFIG_DRAFT]")).toBe(true);
+	expect(calls[2]).toContain("Crear y editar imágenes");
+	expect(calls.join("")).not.toContain(base.DEEPSEEK_API_KEY);
+	expect(f.current().text).toContain("GOOGLE_API_KEY");
+	expect(f.store.saved).toEqual({});
+	await f.press("Completar · Gemini");
+	await f.press("Introducir clave");
+	await f.deliver(f.message("synthetic-gemini-key", f.current()));
+	expect(calls.length).toBe(4);
+	expect(f.sent.join("")).not.toContain("synthetic-gemini-key");
+	await f.press("Confirmar");
+	expect(f.store.saved.IMAGE_PROVIDER).toBe("gemini");
+});
+test("manual diagnosis never calls the model and the checklist survives an explanation failure", async () => {
+	let calls = 0;
+	const f = fixture(base, async () => {
+		calls++;
+		throw new Error("offline");
+	});
+	await f.deliver(f.message("/config"));
+	await f.press("Qué me falta");
+	await f.press("YouTube");
+	expect(f.current().text).toContain("Gemini");
+	expect(calls).toBe(0);
+	await f.panel
+		.help(f.context("¿Cómo activo los videos?"))
+		?.respond("[CONFIG_HELP:youtube]");
+	expect(calls).toBe(1);
+	expect(f.current().text).toContain("Gemini");
+});
+
+test("settings generation uses the active /provider choice even with a different background model", () => {
+	const panelPath = join(
+		import.meta.dir,
+		"../src/adapters/telegram/settings.ts",
+	);
+	const providersPath = join(import.meta.dir, "../src/providers/index.ts");
+	const result = Bun.spawnSync(
+		[
+			process.execPath,
+			"--no-env-file",
+			"-e",
+			`
+ const {settingsChat}=await import(${JSON.stringify(panelPath)});
+ const {switchChatProvider,createChatProvider}=await import(${JSON.stringify(providersPath)});
+ globalThis.fetch=()=>{throw Error("Network disabled")};
+ const chat=createChatProvider();
+ chat.generateResponse=async()=>"primary";
+ if(await settingsChat("test","test")!=="primary")process.exit(2);
+ const runtime=switchChatProvider("deepseek");
+ runtime.generateResponse=async()=>"changed";
+ if(await settingsChat("test","test")!=="changed")process.exit(3);
+ `,
+		],
+		{
+			cwd: dir,
+			env: {
+				PATH: process.env.PATH,
+				HOME: dir,
+				OPENAI_API_KEY: "openai-fixture",
+				DEEPSEEK_API_KEY: "deepseek-fixture",
+				BACKGROUND_PROVIDER: "openai",
+				CHAT_PROVIDER: "openai",
+			},
+			timeout: 3000,
+		},
+	);
+	expect(result.exitCode, result.stderr.toString()).toBe(0);
+});

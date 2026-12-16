@@ -307,9 +307,10 @@ Proactive check-in feature (`src/check-ins.ts`), enabled via `ENABLE_CHECK_INS=t
 
 ### Bot Setup System
 
-Three setup paths:
+Four setup paths:
 
-- **Env wizard** (`src/wizard.ts`): browser-based form for `.env` credentials. Runs on `--setup` or when `BOT_TOKEN` or all platform keys are missing. Writes `.env` atomically, preserving unmanaged keys.
+- **Env wizard** (`src/wizard.ts`): browser-based form for `.env` credentials. Runs on `--setup` or for interactive installations missing credentials without private setup available. Writes `.env` atomically, preserving unmanaged keys.
+- **Telegram owner settings** (`src/adapters/telegram/settings.ts` and `src/settings/`): private /config and /key, even before the first AI key. Filter settings updates before inbox admission. Preserve the private `.env.d/` overlay with the same care as `.env` during upgrades.
 - **In-chat setup** (`src/setup.ts` + `src/config.ts`): first-run conversation asks for bot name, birth year, gender, personality description. Saves to `memory/bot_config.json`. Bot won't respond normally until setup completes.
 - **Headless profile/rules** (`src/config.ts` + `src/bot-rules.ts`): `profile:init`/`profile:sync` manage `memory/bot_profile.json` (overrides chat setup); `rules:init` manages `memory/bot_rules.json` for behavior/style rules.
 - Migration: if legacy `memory/permanent.md` exists but config doesn't, it is auto-migrated into `bot_config.json`.

@@ -92,6 +92,7 @@ export function startBotRunner(
 	health: RuntimeHealth,
 	burstKey?: typeof telegramBurstKey,
 	onReady?: () => void,
+	privateUpdate?: (ctx: Context) => boolean,
 ) {
 	const intake = new Set<Promise<void>>();
 	const queue = new ChatUpdateQueue<Update>(
@@ -107,6 +108,7 @@ export function startBotRunner(
 	let retrying = false;
 	const allowed = (update: Update) => {
 		const ctx = new Context(update, bot.api, bot.botInfo);
+		if (privateUpdate?.(ctx)) return false;
 		return ctx.chat?.type === "private"
 			? ctx.from?.id === Number(process.env.OWNER_USER_ID)
 			: (ctx.chat?.type === "group" || ctx.chat?.type === "supergroup") &&

@@ -2,15 +2,15 @@
 
 MGS Bot is a self-hosted conversational assistant with a configurable character, long-term memory, reminders and research reports. Run one account per process. Telegram supports media and groups. The console and WhatsApp clients use the same conversation engine with separate stores.
 
-[First install](#quick-start-with-telegram) · [Existing installation](#before-changing-an-existing-installation) · [Providers](#choose-models-and-providers) · [Character](#profile-rules-and-character-image) · [Visual reactions](#configure-sarcastic-image-reactions) · [Scheduling](#schedule-messages) · [Troubleshooting](#diagnose-a-configuration)
+[First install](#quick-start-with-telegram) · [Existing installation](#before-changing-an-existing-installation) · [Private settings](#configure-from-telegram) · [Providers](#choose-models-and-providers) · [Character](#profile-rules-and-character-image) · [Visual reactions](#configure-sarcastic-image-reactions) · [Scheduling](#schedule-messages) · [Troubleshooting](#diagnose-a-configuration)
 
 ## Before changing an existing installation
 
 For an agent configuring a running bot, start by identifying **the working directory, channel, service environment and data root**. A second process using the same token or store can interfere with delivery and recovery.
 
 1. Inspect the service definition locally. Determine whether it starts a source checkout, a release binary or a container. Run commands from the application's working directory. Use `--help` to inspect the executable without starting it. There is no `--version` flag.
-2. Resolve the channel and store using the table below. Preserve the existing `.env`, profile, rules and complete store. Before upgrades or migrations, stop the intended instance and make a verified private backup using the [deployment procedure](docs/deployment.md#upgrade-procedure).
-3. Change the smallest relevant setting. Process environment values override `.env`, including values supplied by a service manager. Use uppercase keys, one assignment per line and comments on separate lines. Restart after environment changes.
+2. Resolve the channel and store using the table below. Preserve the existing `.env`, private `.env.d/` settings, profile, rules and complete store. Before upgrades or migrations, stop the intended instance and make a verified private backup using the [deployment procedure](docs/deployment.md#upgrade-procedure).
+3. Change the smallest relevant setting. Process environment values override `.env`, including values supplied by a service manager. Saved Telegram settings override both for fields explicitly set in chat. Use uppercase keys, one assignment per line and comments on separate lines. Restart after environment changes.
 4. [Validate the configuration](#verify-without-starting-a-bot), then check the startup summary and a reply from the intended account. Report the selected channel, providers, settings changed and checks performed. Keep credentials, private IDs, messages, profiles and logs out of issue reports and commits.
 
 ### Select the right client and store
@@ -50,7 +50,7 @@ OPENAI_API_KEY=<OpenAI API key>
 - Get the token from [@BotFather](https://t.me/BotFather). The owner ID is the human account's numeric ID. Leaving it empty disables DM access. Set `ALLOWED_GROUP_ID` to the exact signed group ID before inviting the bot. It leaves unauthorized groups.
 - For a Google-only setup, replace the OpenAI line with `GOOGLE_API_KEY=<Google API key>`.
 - For a [DeepSeek-only setup](#use-deepseek-flash), replace the OpenAI line with `DEEPSEEK_API_KEY=<DeepSeek API key>`.
-- The optional Telegram wizard runs with `bun run start --setup`. It saves `.env` and exits. Provision credentials before starting a headless service.
+- The optional Telegram wizard runs with `bun run start --setup`. It saves `.env` and exits. For [private setup](#configure-from-telegram) you can omit the AI key initially.
 - Run `bun run start`. In the owner's DM, complete the first conversation or [prepare a profile](#profile-rules-and-character-image) before starting. Check `/help`, `/provider` and a short message. Restart once to verify that setup persists.
 
 **Try the engine without Telegram.** With a platform key configured, the following makes a real, potentially billable text request. Console history is separate from Telegram.
@@ -73,6 +73,18 @@ bun run start --show-providers
 ```
 
 Run the check in the intended process environment. It validates provider settings and reports the resolved choices. Credentials, account access to a model, channel delivery and webhook subscriptions still need a live check. For offline coverage with simulated transports, run `bun test tests/messaging-core.test.ts tests/whatsapp.test.ts tests/image-reactions.test.ts`.
+
+## Configure from Telegram
+
+Set `BOT_TOKEN` and `OWNER_USER_ID` on the server. With those two values alone, Telegram starts in setup mode. Open **/config** in the owner's private chat. Add one chat key and confirm to enable conversations. You can also open the menu while the bot is paused or before configuring its character.
+
+- **¿Qué me falta?** checks local prerequisites and links to the relevant settings. With a working chat model, try “¿Qué me falta para que puedas enviarme notas de voz?” followed by “¿Y para entender las mías?”. The menu also works without AI. Diagnostics cannot verify account balance, model access or a credential's validity.
+- **Claves** or **/key** adds, replaces or removes credentials. Choose the provider, tap **Introducir clave**, then reply directly to that prompt with the value alone. The bot attempts to delete the incoming message. The key form bypasses the SQLite inbox, conversation history, chat logs and model calls. [Telegram cloud chats](https://telegram.org/faq#q-how-secure-is-telegram) lack end-to-end encryption. Use the server environment for secrets you want to keep off Telegram. Never paste credentials into ordinary messages, command arguments, model fields or the AI assistant.
+- **Proveedores**, **Modelos**, **Voces** and **Funciones** let you choose individual settings. Try “Usa DeepSeek para el chat, Gemini para generar imágenes y activa el clima” in conversation or **Describir cambios**. The active chat provider, including a temporary `/provider` choice, explains the local checklist and drafts supported changes. Each of these can use an additional chat request. The model receives no key values from the settings store. Model names, voice IDs and keys use dedicated fields. Keep the platform automatic for OpenAI-first priority or explicitly select one before adding another key.
+- **Revisar cambios** shows the proposed settings, missing dependencies and effective routes. Continue editing to combine changes. Only the confirmation button saves. Cancel, reopen /config or leave the draft idle for five minutes to discard it. On Linux and macOS the bot shuts down and starts again, which can interrupt active turns. Windows requires a manual restart. Changing embedding providers can incur re-indexing costs.
+- **Restaurar valor del servidor** removes a chat override. **Quitar clave** disables an inherited key without changing the server file. **Ver ajustes guardados** also offers a reset of all chat overrides. The bot refuses to remove the last working configuration for chat. Server-only controls include account identity, access lists, network endpoints and filesystem paths.
+
+Private Telegram settings take precedence over the process environment and `.env`. The bot stores them in a per-bot plaintext file under `.env.d/` with mode `0600` on Unix, separate from memory backups. Protect this directory like `.env`. See [deployment](docs/deployment.md) for recovery and Docker persistence.
 
 ## Choose models and providers
 
