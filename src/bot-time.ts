@@ -5,7 +5,12 @@ import utc from "dayjs/plugin/utc.js";
 dayjs.extend(utc);
 dayjs.extend(timezone);
 
-export const BOT_TZ = process.env.BOT_TIMEZONE || "America/Santo_Domingo";
+export const DEFAULT_BOT_TZ = "America/Santo_Domingo";
+export const BOT_TZ = process.env.BOT_TIMEZONE || DEFAULT_BOT_TZ;
+
+export function inSleepWindow(hour: number, minute: number): boolean {
+	return hour < 6 || (hour === 23 && minute >= 30);
+}
 
 /**
  * Get current bot-timezone time as a dayjs instance.

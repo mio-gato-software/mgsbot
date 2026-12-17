@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { botNow } from "./bot-time.ts";
+import { botNow, inSleepWindow } from "./bot-time.ts";
 import { log } from "./logger.ts";
 import { memoryPath } from "./runtime-paths.ts";
 import { atomicWriteFileSync, isFileNotFound } from "./utils.ts";
@@ -41,7 +41,5 @@ export function setBotOff(value: boolean): void {
 export function isSleepingHour(): boolean {
 	if (!enableSleepSchedule) return false;
 	const now = botNow();
-	const hour = now.hour();
-	// 11:30 PM (23:30) to 6:00 AM
-	return hour < 6 || (hour === 23 && now.minute() >= 30);
+	return inSleepWindow(now.hour(), now.minute());
 }

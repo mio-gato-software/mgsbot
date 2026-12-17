@@ -13,7 +13,7 @@ import { resolveAiPlatform } from "../src/ai/platform.ts";
 import { resolveImageProviderName } from "../src/provider-options.ts";
 import {
 	diagnose,
-	helpTopic,
+	parseHelpFrame,
 	type Topic,
 	topics,
 } from "../src/settings/diagnostics.ts";
@@ -110,8 +110,8 @@ test("local diagnostics distinguish reading from creating, missing voice, mode a
 	).toEqual(["ENABLE_WEB_SEARCH", "BRAVE_API_KEY"]);
 	expect(diagnose("weather", base).text).toContain("sin clave");
 	expect(diagnose("youtube", base).links).toContain("GOOGLE_API_KEY");
-	expect(helpTopic("Explícame [CONFIG_HELP:images]")).toBeUndefined();
-	expect(helpTopic("[CONFIG_HELP:constructor]")).toBeUndefined();
+	expect(parseHelpFrame("Explícame [CONFIG_HELP:images]")).toBeUndefined();
+	expect(parseHelpFrame("[CONFIG_HELP:constructor]")).toBeUndefined();
 });
 test("model may propose supported switches but never credentials or arbitrary text", async () => {
 	const allowed = {
@@ -465,4 +465,152 @@ test("settings generation uses the active /provider choice even with a different
 		},
 	);
 	expect(result.exitCode, result.stderr.toString()).toBe(0);
+});
+
+test("combined diagnosis reports each blocker once and links only relevant settings", () => {
+	const selection: Parameters<typeof diagnose>[0] = {
+		topics: ["agenda", "images"],
+		time: "08:00",
+	};
+	const info = diagnose(selection, {
+		...base,
+		SIMPLE_ASSISTANT_MODE: "true",
+		ENABLE_COMMITMENTS: "false",
+		BOT_TIMEZONE: "Europe/Madrid",
+	});
+	expect(info.text).toContain("OpenAI, Gemini, fal.ai");
+	expect(info.text).toContain("Europe/Madrid · 08:00");
+	expect(info.text).toContain("un mes calendario");
+	expect(info.text.match(/Modo simple/g)).toHaveLength(1);
+	expect(info.text).not.toContain("Requisitos configurados");
+	expect(info.links).toEqual(
+		expect.arrayContaining([
+			"OPENAI_API_KEY",
+			"GOOGLE_API_KEY",
+			"FAL_API_KEY",
+			"SIMPLE_ASSISTANT_MODE",
+			"ENABLE_COMMITMENTS",
+			"BOT_TIMEZONE",
+			"ENABLE_SLEEP_SCHEDULE",
+		]),
+	);
+	for (const unrelated of [
+		"ENABLE_CHECK_INS",
+		"FULL_ACCESS_MODE",
+		"BRAVE_API_KEY",
+	])
+		expect(info.links).not.toContain(unrelated);
+	const ready = diagnose(selection, {
+		...base,
+		AI_PLATFORM: "deepseek",
+		GOOGLE_API_KEY: "test-google-key",
+	});
+	expect(ready.text).toContain("Generación de imágenes · gemini");
+	expect(ready.text).toContain("Requisitos configurados");
+	expect(ready.text).not.toContain("test-google-key");
+	const research = diagnose(
+		{ topics: ["agenda", "images", "web"] },
+		{ ...base, FAL_API_KEY: "test-fal-key" },
+	);
+	expect(research.links).toContain("BRAVE_API_KEY");
+	expect(research.text).not.toContain("Requisitos configurados");
+});
+test("configuration checks use the actual sleep window including both boundaries", () => {
+	const env = { ...base, OPENAI_API_KEY: "test-openai-key" };
+	for (const time of ["23:29", "23:30", "00:00", "05:59", "06:00"]) {
+		const selection = parseHelpFrame(`[CONFIG_HELP:agenda,images@${time}]`);
+		if (!selection) throw new Error("Missing selection");
+		const conflict = time !== "23:29" && time !== "06:00";
+		expect(
+			diagnose(selection, env).text.includes("coinciden con el descanso"),
+		).toBe(conflict);
+		expect(
+			diagnose(selection, { ...env, ENABLE_SLEEP_SCHEDULE: "false" }).text,
+		).toContain("Requisitos configurados");
+	}
+});
+test("private support keeps the schedule for follow-ups and distinguishes resending a file", async () => {
+	const f = fixture();
+	const initial = f.panel.help(
+		f.context(
+			"¿Qué necesito configurar para programar una imagen recurrente a cierta hora?",
+		),
+	);
+	expect(
+		await initial?.respond("[CONFIG_HELP:agenda,images]\n¿A qué hora?"),
+	).toBe(true);
+	expect(f.current().text).toContain("generar imágenes");
+	expect(f.current().text).not.toContain("CONFIG_HELP");
+	const next = f.panel.help(f.context("¿Y a las dos de la madrugada?"));
+	expect(next?.instructions).toContain("agenda,images");
+	await next?.respond("[CONFIG_HELP:agenda,images@02:00]");
+	expect(f.current().text).toContain("02:00 coinciden con el descanso");
+	const fixed = f.panel.help(
+		f.context("En realidad quiero que sea siempre el mismo archivo."),
+	);
+	expect(fixed?.instructions).toContain(
+		"Last private help topic: agenda,images@02:00",
+	);
+	await fixed?.respond("[CONFIG_HELP:agenda,resend@02:00]");
+	expect(f.current().text).toContain("no admite reenviar");
+	expect(f.current().text).not.toContain("OpenAI");
+	expect(f.store.saved).toEqual({});
+});
+test("the active chat provider can correct an incomplete diagnosis without exposing control frames", async () => {
+	for (const frame of [
+		"[CONFIG_HELP:checkins]",
+		"[CONFIG_HELP:agenda]\n¿Una nueva?",
+	]) {
+		const f = fixture(base, async () => "[CONFIG_HELP:agenda,images@08:00]");
+		await f.panel
+			.help(
+				f.context(
+					"¿Qué me faltaría para recibir un dibujo nuevo cada mañana a las ocho?",
+				),
+			)
+			?.respond(frame);
+		expect(f.current().text).toContain("08:00");
+		expect(f.current().text).toContain("generar imágenes");
+		expect(f.current().text).not.toContain("Saludos espontáneos");
+		expect(f.current().text).not.toContain("CONFIG_HELP");
+		expect(f.store.saved).toEqual({});
+	}
+});
+test("invalid model frames cannot expose controls or save settings, and a manual combined check works offline", async () => {
+	const f = fixture();
+	const helper = f.panel.help(f.context("¿Cómo se configura?"));
+	for (const malformed of [
+		"[CONFIG_HELP:agenda,constructor]",
+		"[CONFIG_HELP:images@24:99]",
+		"Texto [CONFIG_DRAFT]",
+		"[CONFIG_HELP:images",
+	]) {
+		expect(await helper?.respond(malformed)).toBe(true);
+		expect(f.current().text).not.toContain("CONFIG_");
+	}
+	expect(await helper?.respond("Una respuesta común")).toBe(false);
+	await f.press("Imágenes programadas");
+	expect(f.current().text).toContain("Agenda activada");
+	expect(f.current().text).toContain("generar imágenes");
+	expect(f.store.saved).toEqual({});
+});
+test("an ambiguous help frame can be repaired in context without a second verdict or a draft", async () => {
+	const calls: string[] = [];
+	const f = fixture(base, async (system) => {
+		calls.push(system);
+		return "[CONFIG_HELP:agenda,images@02:00]";
+	});
+	await f.panel
+		.help(f.context("¿Qué necesito para recibir un dibujo nuevo cada mañana?"))
+		?.respond("[CONFIG_HELP:agenda,images]");
+	expect(calls).toHaveLength(0);
+	await f.panel
+		.help(f.context("¿Y de madrugada, por ejemplo a las dos?"))
+		?.respond("Reviso esto. [CONFIG_HELP:agenda,images@2am]");
+	expect(calls).toHaveLength(1);
+	expect(calls[0]).toContain("Previous help: agenda,images");
+	expect(f.current().text).toContain("02:00 coinciden con el descanso");
+	expect(f.current().text).toContain("generar imágenes");
+	expect(f.current().text).not.toContain("CONFIG_");
+	expect(f.store.saved).toEqual({});
 });
