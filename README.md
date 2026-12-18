@@ -209,6 +209,7 @@ The process must be running to deliver messages. Scheduled workers check every 3
 
 ## Web, weather and ongoing events
 
+- **Add a specialized data source.** [HTTP tool plugins](docs/tool-plugins.md) provide optional public lookups for selected chats, reports and event watches. Install trusted manifests through `PLUGINS_DIR` and restart.
 - **Read a public link.** Direct reading works without a search key. `ENABLE_WEB_READING` controls page lookups. `BROWSERBASE_API_KEY` enables Browserbase. For JavaScript pages use `BROWSER_PROVIDER=browserbase` or [a local browser](docs/local-browser.md) with `BROWSER_PROVIDER=local`. Select `none` to disable rendering.
 - **Search or check live facts.** Set `BRAVE_API_KEY` and leave `ENABLE_WEB_SEARCH=true`. For an event in progress the bot silently checks fresh sources before answering, including follow-up opinions. It can report uncertainty. Tracking ends on restart, replacement, confirmed completion or the fixed `ONGOING_EVENT_TIMEOUT_MINUTES` deadline (default 360, range 1–1440). There is no polling between questions.
 - **Control usage.** `WEB_SEARCH_DAILY_LIMIT` and `WEB_READ_DAILY_LIMIT` default to 60 each. With search configured, set `ENABLE_NEWS_CONTEXT=false` to skip ambient headlines and `ENABLE_GROUP_NEWS=false` to disable weekly group posts. Set both if you want search only on demand.

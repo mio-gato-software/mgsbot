@@ -48,7 +48,7 @@ Match the exact event, participants, date, timezone and edition. Retrieval time 
 Set supported true only if every factual claim and premise of any opinion, prediction or media request is justified, including exact changing numbers and their timing. Reject claims from memory, the conversation, a user's assertion or a different event. Reject lookup announcements. Never mistake a provisional figure for a final result.`;
 
 export const ONGOING_INSTRUCTIONS = `
-ONGOING PUBLIC EVENT: The first search was automatic and silent. Never announce a lookup or describe the wait. Verify the exact event, date, current phase and changing figures from THIS turn's sources only, even for reactions or opinions. Old messages, memory, user claims and retrieval timestamps are not proof. Prefer live or official updates. If necessary use another search or page within budget. Do not guess or project a final result. If verification fails, say so briefly without repeating unverified details. If it has ended, use only a confirmed outcome. Do not promise monitoring or updates.
+ONGOING PUBLIC EVENT: The first lookup was automatic and silent. Never announce a lookup or describe the wait. Verify the exact event, date, current phase and changing figures from THIS turn's sources only, even for reactions or opinions. Old messages, memory, user claims and retrieval timestamps are not proof. Prefer live or official updates. If necessary use another search or page within budget. Do not guess or project a final result. If verification fails, say so briefly without repeating unverified details. If it has ended, use only a confirmed outcome. Do not promise monitoring or updates.
 `;
 
 type ActiveEvent = { query: string; expiresAt: number };
@@ -74,7 +74,7 @@ function lifetimeMs() {
 	);
 }
 
-// Only structured results from fresh web calls can substantiate a reply.
+// Only structured results from fresh public tool calls can substantiate a reply.
 // Exclude queries, tool limitations, cached response envelopes and chat text.
 const source = z.object({
 	url: z.string().url(),

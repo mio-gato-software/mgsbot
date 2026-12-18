@@ -4,6 +4,7 @@ import type { ChannelRuntime } from "./contracts/channel.ts";
 import { sendText } from "./contracts/messaging.ts";
 import { access } from "./core/access.ts";
 import { log } from "./logger.ts";
+import { initializePlugins } from "./plugins/loader.ts";
 import { formatAutomaticProviderAlert } from "./provider-options.ts";
 
 // --- Bot imports (after env vars are confirmed present) ---
@@ -38,6 +39,7 @@ export async function startApplication(
 	}: { settingsOnly?: boolean; restart?: () => never } = {},
 ) {
 	const health = new RuntimeHealth();
+	if (!settingsOnly) initializePlugins();
 	const durable = capabilities.durableMemory && !settingsOnly;
 	const { delivery } = channel;
 	setAlertSink(async (text) => {

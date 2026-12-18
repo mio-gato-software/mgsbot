@@ -50,3 +50,6 @@ update.sh
 # Private operator records and deployment snapshots
 /deploy-notes/
 /deploy-backups/
+
+# Private, instance-specific tool plugins
+/plugins/

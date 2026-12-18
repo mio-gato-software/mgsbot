@@ -31,6 +31,7 @@ export async function requestPinnedWebPage(
 	addresses: PublicAddress[],
 	signal: AbortSignal,
 	request: Request = url.protocol === "https:" ? httpsRequest : httpRequest,
+	headers: Record<string, string> = WEB_REQUEST_HEADERS,
 ): Promise<Response> {
 	let lastError: unknown = new Error("No public address available");
 	// Prefer IPv4, but retry only the already-validated addresses on connection failure.
@@ -45,7 +46,7 @@ export async function requestPinnedWebPage(
 						hostname: address.address,
 						family: address.family,
 						servername: isIP(hostname) ? "" : hostname,
-						headers: { ...WEB_REQUEST_HEADERS, Host: url.host },
+						headers: { ...headers, Host: url.host },
 						agent: false,
 						signal,
 						maxHeaderSize: 16_384,

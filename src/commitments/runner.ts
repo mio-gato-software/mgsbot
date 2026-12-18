@@ -11,13 +11,16 @@ import { log } from "../logger.ts";
 import { withChatLock } from "../memory/locks.ts";
 import { drainPromotionSpool } from "../memory/promotion.ts";
 import { addMessageToSensory, loadSensory } from "../memory/sensory.ts";
-import { withDeadline } from "../operation-deadline.ts";
+import { currentOperationSignal, withDeadline } from "../operation-deadline.ts";
+import { pluginTools } from "../plugins/loader.ts";
 import { assembleSystemPrompt } from "../prompt/assemble.ts";
 import { buildPromptContext } from "../prompt/context.ts";
 import { retrieveMemoryContext } from "../prompt/retrieval.ts";
 import type { ChatMessage } from "../providers/types.ts";
 import { ResearchFailure, researchFailureNotice } from "../research-failure.ts";
 import { parseResponse } from "../response-plan.ts";
+import type { BotTool } from "../tools/registry.ts";
+import { selectPublicTool } from "../tools/selection.ts";
 import { type ConversationWeatherContext, weatherService } from "../weather.ts";
 import {
 	type ConversationWebContext,
@@ -192,6 +195,8 @@ export async function repairScheduledReport(
 }
 
 export const scheduledGenerationServices = {
+	pluginTools,
+	selectTool: selectPublicTool,
 	now: Date.now,
 	retrieve: retrieveMemoryContext,
 	assemble: assembleSystemPrompt,
@@ -212,6 +217,58 @@ export const scheduledGenerationServices = {
 	weather: weatherService as ConversationWeatherContext,
 	store: commitments,
 };
+
+/** The initial search is shared by reports and silent watches. Only the public
+ * query goes to the selector. Preserve requested sites and standing sources. */
+async function initialEvidence(
+	task: ScheduledTask,
+	services: typeof scheduledGenerationServices,
+	plugins: BotTool[],
+	query: string,
+	onSource?: (raw: string) => void,
+): Promise<{ content: string; key?: string }> {
+	return withDeadline("initial public evidence", 45_000, async () => {
+		let key: string | undefined;
+		let content: string | undefined;
+		let limitation: string | undefined;
+		if (plugins.length) {
+			const call = await services.selectTool(plugins, query);
+			if (call) {
+				key = call.key;
+				try {
+					const result = await call.execute(10000);
+					if (result.source) {
+						onSource?.(result.source);
+						content = result.content;
+					} else limitation = result.content;
+				} catch {
+					currentOperationSignal()?.throwIfAborted();
+					log.warn("[agenda] Specialized source unavailable");
+				}
+			}
+			if (content) {
+				const preferences = await services.store.preferences(task.chatId);
+				const preferred = matchingPreferences(preferences, query).some(
+					(p) => p.kind === "sources",
+				);
+				if (!task.domains.length && !preferred) return { content, key };
+			}
+			if (!services.web.isEnabled() && !services.web.isReadEnabled?.())
+				return {
+					content: content ?? limitation ?? "No fresh evidence available.",
+					key,
+				};
+		}
+		const web = await searchWithPreferences(
+			services.web,
+			task.chatId,
+			{ query, freshness: "pd" },
+			task.domains,
+			onSource,
+		);
+		return { key, content: content ? `${content}\n${web}` : web };
+	});
+}
 
 async function generateScheduledReport(
 	task: ScheduledTask,
@@ -246,29 +303,30 @@ async function generateScheduledReport(
 				behaviorSources.add(source);
 			}
 		: undefined;
-	const evidence =
+	const plugins =
 		task.kind === "research"
-			? await withDeadline("initial report search", 45_000, () =>
-					searchWithPreferences(
-						services.web,
-						task.chatId,
-						{
-							query: `${task.searchQuery} Fecha actual ${localNow}`.slice(
-								0,
-								400,
-							),
-							freshness: "pd",
-						},
-						task.domains,
-						onSource,
-					),
+			? services.pluginTools(task.chatId, "scheduled")
+			: [];
+	const { content: evidence, key: initialToolKey } =
+		task.kind === "research"
+			? await initialEvidence(
+					task,
+					services,
+					plugins,
+					`${task.searchQuery} Fecha actual ${localNow}`.slice(0, 400),
+					onSource,
 				)
-			: "No web lookup needed; this is a personal reminder.";
+			: {
+					content: "No web lookup needed; this is a personal reminder.",
+					key: undefined,
+				};
 	const observations = [evidence.slice(0, 32000)];
 	const generate: typeof services.generate =
 		task.kind === "research"
 			? (systemPrompt, messages) =>
 					generateWithWebSearch({
+						plugins,
+						initialToolKey,
 						systemPrompt,
 						messages,
 						chatId: task.chatId,
@@ -329,7 +387,8 @@ async function generateScheduledReport(
 		allowImageEdits: false,
 		allowSpeech: false,
 	})
-		.text.replace(/\[WEB_SEARCH\][\s\S]*?(?:\[\/WEB_SEARCH\]|$)/gi, "")
+		.text.replace(/\[TOOL_CALL\][\s\S]*?(?:\[\/TOOL_CALL\]|$)/gi, "")
+		.replace(/\[WEB_SEARCH\][\s\S]*?(?:\[\/WEB_SEARCH\]|$)/gi, "")
 		.replace(/\[WEB_READ\][\s\S]*?(?:\[\/WEB_READ\]|$)/gi, "")
 		.replace(/\[WEATHER_LOOKUP\][\s\S]*?(?:\[\/WEATHER_LOOKUP\]|$)/gi, "")
 		.trim();
@@ -363,14 +422,12 @@ export async function observeScheduledEvent(
 	if (!query) throw new Error("Missing event search query");
 	const checkedAt = services.now();
 	const evidence: string[] = [];
-	await withDeadline("event watch search", 45_000, () =>
-		searchWithPreferences(
-			services.web,
-			task.chatId,
-			{ query, freshness: "pd" },
-			task.domains,
-			(source) => evidence.push(source),
-		),
+	await initialEvidence(
+		task,
+		services,
+		services.pluginTools(task.chatId, "event_watch"),
+		query,
+		(source) => evidence.push(source),
 	);
 	const persona = await services.assemble(
 		buildPromptContext({ relevantFacts: [], relevantEpisodes: [] }),
