@@ -65,6 +65,21 @@ describe("sensory buffer", () => {
 		expect(original.content).toContain("😀 tail");
 	});
 
+	test("short turns can fill the buffer but older context stays within the character budget", () => {
+		const messages = Array.from({ length: 10 }, (_, i) =>
+			userMsg(String(i), i),
+		);
+		expect(buildMessages(makeBuffer(messages))).toHaveLength(10);
+		const long = Array.from({ length: 10 }, (_, i) =>
+			userMsg("x".repeat(400), i),
+		);
+		const history = buildMessages(makeBuffer(long));
+		expect(history).toHaveLength(5);
+		expect(
+			history.reduce((sum, message) => sum + message.content.length, 0),
+		).toBeLessThanOrEqual(2200);
+	});
+
 	test("history and media preview limits preserve Unicode at their cut points", () => {
 		const old = userMsg(
 			`${"x".repeat(449 - "[tester]: ".length)}😀${"tail".repeat(20)}`,
