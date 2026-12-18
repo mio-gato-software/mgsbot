@@ -653,7 +653,10 @@ test.each([
 				});
 				return Response.json({
 					status: "completed",
-					output_text: JSON.stringify({ addressing: confirmed }),
+					output_text: JSON.stringify({
+						audience: confirmed === "group_question" ? "group" : "bot",
+						addressing: confirmed,
+					}),
 				});
 			},
 			() => ({
@@ -675,8 +678,63 @@ test.each([
 );
 
 test.each([
-	{ status: "incomplete", output_text: '{"addressing":"direct"}' },
-	{ status: "completed", output_text: '{"addressing":"spontaneous"}' },
+	["participant", "group_question", "¿Es el mismo que el de la semana pasada?"],
+	["participant", "continuation", "Es que hay otro que también funciona."],
+	["unclear", "group_question", "¿Y el otro?"],
+	["group", "continuation", "¿Alguien más lo ha usado?"],
+	["bot", "group_question", "¿Lo has usado tú?"],
+] as const)(
+	"uncertain group routing stays silent for incompatible audience %s and action %s",
+	async (audience, addressing, currentMessage) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		const lastBotMessage = "¿Te refieres al modelo azul?";
+		mockFetch(
+			async () =>
+				Response.json({
+					status: "completed",
+					output_text: JSON.stringify({ audience, addressing }),
+				}),
+			() => ({ answers: [decisionChoice("participation", "silence", 0.35)] }),
+		);
+		const decision = await classifyGroupSocialIntent({
+			...input,
+			mode: "message",
+			currentMessage,
+			lastBotMessage,
+			recentMessages: [
+				{
+					role: "user",
+					name: "Luis",
+					content: "Este adaptador funciona sin cables.",
+					timestamp: 0,
+				},
+				{
+					role: "user",
+					name: "Ana",
+					content: "¿Cuál compraste?",
+					timestamp: 1,
+				},
+				{ role: "model", content: lastBotMessage, timestamp: 2 },
+			],
+		});
+		expect(decision?.action).toBe("silence");
+		expect(legacySpy).toHaveBeenCalledTimes(1);
+		const state = JSON.parse(legacySpy?.mock.calls[0]?.[0].input);
+		expect(state.recentMessages).toContain("Luis: Este adaptador");
+		expect(state.recentMessages).toContain("Ana: ¿Cuál compraste?");
+		expect(state.lastBotMessage).toBe(lastBotMessage);
+	},
+);
+
+test.each([
+	{
+		status: "incomplete",
+		output_text: '{"audience":"bot","addressing":"direct"}',
+	},
+	{
+		status: "completed",
+		output_text: '{"audience":"bot","addressing":"spontaneous"}',
+	},
 ])(
 	"an invalid direct-address confirmation stays silent (%s)",
 	async (response) => {

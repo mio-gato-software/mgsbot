@@ -125,6 +125,9 @@ function groupSpeakerBullets(ctx: PromptContext): string[] {
 	];
 }
 
+const groupAudience =
+	"Before asking for clarification or looking anything up, check who is being addressed. If the speaker is talking to a particular member or carrying on their exchange past your interjection, return exactly [SILENCE]. A shared topic alone is insufficient.";
+
 export const rulesGroup: PromptSection = {
 	id: "rules.group",
 	render(ctx: PromptContext) {
@@ -132,7 +135,8 @@ export const rulesGroup: PromptSection = {
 		const speakerBullets = groupSpeakerBullets(ctx);
 		if (ctx.groupQuestion) {
 			return bulletList("Group Behavior", [
-				"The latest speaker is asking anyone in the group for information or practical help. Give a brief, useful answer in your usual voice.",
+				groupAudience,
+				"If the speaker is asking anyone in the group for information or practical help, give a brief, useful answer in your usual voice.",
 				"Ask a focused question if you need one detail to identify the answer. Use public lookup when it would help verify the answer and the tool is available.",
 				"Use the group exchange and public facts. Keep private memories out of the reply.",
 				...speakerBullets,
@@ -141,7 +145,8 @@ export const rulesGroup: PromptSection = {
 		}
 		if (ctx.groupContinuation) {
 			return bulletList("Group Behavior", [
-				"The latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages.",
+				groupAudience,
+				"Check that the latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages. If uncertain, return exactly [SILENCE].",
 				"Answer the substance or play along briefly with a challenge, joke or disagreement." +
 					(ctx.channel?.reactions === false
 						? ""
@@ -158,7 +163,8 @@ export const rulesGroup: PromptSection = {
 		}
 		if (ctx.groupAutoReply) {
 			return bulletList("Group Behavior", [
-				"You are seeing an unmentioned group message because there is room for you to participate like another member of the group.",
+				groupAudience,
+				"Consider whether there is room for you to participate like another member of the group.",
 				"Respond only if you can add something useful, funny, warm, clarifying, or timely to the latest exchange.",
 				"If answering would feel like interrupting, seeking attention, or adding noise, respond exactly `[SILENCE]`.",
 				"Keep it brief and don't reference private memories or long-term history.",
