@@ -425,3 +425,77 @@ test("a disabled plugin never reaches a transport or leaks a control block", asy
 	).rejects.toThrow();
 	expect(requests).toEqual([]);
 });
+
+test("a private follow-up retains the original date and resolves local vocabulary with a scoped tool", async () => {
+	await save({ ...manifest, chats: ["group", "direct"] });
+	const available = loadPlugins(root, async (url) => {
+		requests.push(url);
+		return Response.json({ stale: false, departures: [] });
+	});
+	expect(available(6, "conversation", policy)).toEqual([]);
+	const messages = [
+		{ role: "user" as const, content: "¿A qué hora salió ayer?" },
+		{ role: "assistant" as const, content: "¿A qué evento te refieres?" },
+		{ role: "user" as const, content: "Al tren de la capital." },
+	];
+	for (const kind of ["ordinary", "unclear"]) {
+		let context: Record<string, unknown> = {};
+		const ongoingEvents = new OngoingEvents(
+			async () => ({
+				answers: {
+					event: { type: "choice", choice: "identify", confidence: 1 },
+				},
+			}),
+			async (_system, history) => {
+				context = JSON.parse(history[0]?.content ?? "{}");
+				return JSON.stringify({ kind });
+			},
+			() => Date.parse("2026-12-18T14:00:00Z"),
+		);
+		let attempts = 0;
+		const answer = await generateWithWebSearch({
+			...chat,
+			chatId: 5,
+			messages,
+			ongoingEvents,
+			plugins: available(5, "conversation", policy),
+			announce: async () => {},
+			generate: async (system, history) => {
+				expect(system).toContain("Provide station times.");
+				if (++attempts === 1) {
+					expect(history).toEqual(messages);
+					return call({ date: "2026-12-17" });
+				}
+				expect(history.at(-1)?.content).toContain("departures");
+				return "Ayer no hubo salidas.";
+			},
+		});
+		expect(context.conversation).toEqual(messages);
+		expect(context.pluginContext).toContain("Provide station times.");
+		expect(JSON.stringify(context)).not.toContain(secret);
+		expect(answer).toBe("Ayer no hubo salidas.");
+	}
+	expect(requests.map((url) => url.search)).toEqual([
+		"?date=2026-12-17",
+		"?date=2026-12-17",
+	]);
+});
+
+test("plugin context never authorizes an unsafe live query", async () => {
+	const ongoingEvents = new OngoingEvents(
+		async () => ({
+			answers: { event: { type: "choice", choice: "identify", confidence: 1 } },
+		}),
+		async () => JSON.stringify({ kind: "new", query: "private@example.org" }),
+	);
+	const answer = await generateWithWebSearch({
+		...chat,
+		plugins: tools,
+		ongoingEvents,
+		generate: async () => {
+			throw new Error("Private query reached planner");
+		},
+	});
+	expect(answer).toBe("¿A qué evento te refieres?");
+	expect(requests).toEqual([]);
+});

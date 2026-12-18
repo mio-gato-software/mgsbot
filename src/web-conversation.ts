@@ -239,12 +239,14 @@ export async function generateWithWebSearch(
 		};
 		if (!hasLookups)
 			return withoutTools(await generateStep(input.systemPrompt, remaining));
+		const registry = new ToolRegistry(plugins);
 		const event =
 			(canSearch || plugins.length > 0) && !input.delivery
 				? await input.ongoingEvents?.prepare(
 						input.chatId,
 						messages,
 						input.latestVisual,
+						registry.instructions(),
 					)
 				: undefined;
 		if (event && "reply" in event) return event.reply;
@@ -367,7 +369,6 @@ export async function generateWithWebSearch(
 				evidenceChars += extra.length + 2;
 			}
 		}
-		const registry = new ToolRegistry(plugins);
 		registerBuiltins(registry, web, weather, input.chatId, input.onSource);
 		const executor = new ToolExecutor(registry, input.initialToolKey);
 		const prompt =
