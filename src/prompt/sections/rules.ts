@@ -126,7 +126,7 @@ function groupSpeakerBullets(ctx: PromptContext): string[] {
 }
 
 const groupAudience =
-	"Before asking for clarification or looking anything up, check who is being addressed. If the speaker is talking to a particular member or carrying on their exchange past your interjection, return exactly [SILENCE]. A shared topic alone is insufficient.";
+	"Check the exchange between the other people first. Before asking for clarification or looking anything up, decide who is being addressed. If the speaker is talking to a particular member, return exactly [SILENCE]. If you interjected, mentally remove your last message. When the speaker is still explaining their own earlier point to someone else, return exactly [SILENCE] unless they actually engage with what you asked or said. Do not infer a request to troubleshoot from a comparison or explanation.";
 
 export const rulesGroup: PromptSection = {
 	id: "rules.group",

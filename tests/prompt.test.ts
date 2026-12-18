@@ -492,6 +492,7 @@ describe("section: rules.group", () => {
 		async (mode) => {
 			const out = await rulesGroup.render(makeCtx({ [mode]: true }));
 			expect(out).toContain("talking to a particular member");
+			expect(out).toContain("mentally remove your last message");
 			expect(out).toContain("[SILENCE]");
 		},
 	);
