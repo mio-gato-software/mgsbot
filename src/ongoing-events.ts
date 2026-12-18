@@ -6,6 +6,7 @@ import { BOT_TZ, botNow } from "./bot-time.ts";
 import { loadConfig } from "./config.ts";
 import { log } from "./logger.ts";
 import { currentOperationSignal, withDeadline } from "./operation-deadline.ts";
+import { PROMPT_HISTORY_MAX_MESSAGES } from "./prompt/history.ts";
 import type { ChatMessage } from "./providers/types.ts";
 import { hasPrivateQueryData } from "./web-privacy.ts";
 
@@ -120,10 +121,12 @@ export class OngoingEvents {
 			timezone: BOT_TZ,
 			activeEvent: active?.query,
 			latestVisual,
-			conversation: messages.slice(-8).map(({ role, content }) => ({
-				role,
-				content: content.slice(0, 2000),
-			})),
+			conversation: messages
+				.slice(-PROMPT_HISTORY_MAX_MESSAGES)
+				.map(({ role, content }) => ({
+					role,
+					content: content.slice(0, 2000),
+				})),
 		};
 		let identified = false;
 		try {

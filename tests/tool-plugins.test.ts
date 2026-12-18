@@ -12,6 +12,7 @@ import { CommitmentStore } from "../src/commitments/store.ts";
 import { OngoingEvents } from "../src/ongoing-events.ts";
 import { requestPlugin } from "../src/plugins/http.ts";
 import { loadPlugins } from "../src/plugins/loader.ts";
+import { buildMessages } from "../src/prompt/history.ts";
 import {
 	type BotTool,
 	ToolExecutor,
@@ -433,12 +434,35 @@ test("a private follow-up retains the original date and resolves local vocabular
 		return Response.json({ stale: false, departures: [] });
 	});
 	expect(available(6, "conversation", policy)).toEqual([]);
-	const messages = [
-		{ role: "user" as const, content: "¿A qué hora salió ayer?" },
-		{ role: "assistant" as const, content: "¿A qué evento te refieres?" },
-		{ role: "user" as const, content: "Al tren de la capital." },
+	const question = "¿A qué hora salió ayer?";
+	const turns = [
+		question,
+		"¿A qué evento te refieres?",
+		"Al tren de la capital.",
+		"¿Cuál servicio?",
+		"El tren de la capital.",
+		"¿De cuál hablas?",
+		"Del tren de la capital.",
+		"No pude verificarlo.",
+		"Me refiero al tren de la capital.",
 	];
-	for (const kind of ["ordinary", "unclear"]) {
+	const now = Date.parse("2026-12-18T14:00:00Z");
+	for (const [count, kind] of [
+		[3, "ordinary"],
+		[7, "unclear"],
+		[9, "ordinary"],
+	] as const) {
+		const messages = buildMessages({
+			chatId: 5,
+			lastActivity: now,
+			messageCountSincePromotion: count,
+			messages: turns.slice(0, count).map((content, i) => ({
+				role: i % 2 ? "model" : "user",
+				content,
+				timestamp: now - (count - i) * 1000 - (i < 6 ? 28 * 60_000 : 0),
+			})),
+		});
+		expect(messages[0]?.content).toBe(question);
 		let context: Record<string, unknown> = {};
 		const ongoingEvents = new OngoingEvents(
 			async () => ({
@@ -450,7 +474,7 @@ test("a private follow-up retains the original date and resolves local vocabular
 				context = JSON.parse(history[0]?.content ?? "{}");
 				return JSON.stringify({ kind });
 			},
-			() => Date.parse("2026-12-18T14:00:00Z"),
+			() => now,
 		);
 		let attempts = 0;
 		const answer = await generateWithWebSearch({
@@ -476,6 +500,7 @@ test("a private follow-up retains the original date and resolves local vocabular
 		expect(answer).toBe("Ayer no hubo salidas.");
 	}
 	expect(requests.map((url) => url.search)).toEqual([
+		"?date=2026-12-17",
 		"?date=2026-12-17",
 		"?date=2026-12-17",
 	]);

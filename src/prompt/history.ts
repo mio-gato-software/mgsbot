@@ -14,7 +14,9 @@ function formatTimeGap(diffMs: number): string {
 }
 
 const TIME_GAP_THRESHOLD_MS = 60 * 60 * 1000; // 1 hour
-const PROMPT_HISTORY_MAX_MESSAGES = 6;
+// Short clarification exchanges can span the entire sensory buffer. Keep the
+// same message window for event classification and the chat planner.
+export const PROMPT_HISTORY_MAX_MESSAGES = 10;
 const PROMPT_HISTORY_MAX_CHARS = 2200;
 const PROMPT_HISTORY_ALWAYS_KEEP_FULL = 2;
 const PROMPT_HISTORY_TRUNCATE_CHARS = 450;
