@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,7 @@ import {
 	sendText,
 	textOnly,
 } from "../src/contracts/messaging.ts";
+import * as weather from "../src/daily-weather.ts";
 import { assembleSystemPrompt } from "../src/prompt/assemble.ts";
 import { buildPromptContext } from "../src/prompt/context.ts";
 import { isRuntimeHealthy, RuntimeHealth } from "../src/runtime-health.ts";
@@ -109,6 +110,10 @@ test("text-only limits, policy changes, image-only confidentiality and capabilit
 		}),
 	).rejects.toThrow("Image-only");
 	expect(sent).toHaveLength(2);
+	const weatherContext = spyOn(
+		weather,
+		"getCurrentWeatherContext",
+	).mockResolvedValue(null);
 	const prompt = await assembleSystemPrompt(
 		buildPromptContext({
 			channel: { ...textOnly, scheduled: false },
@@ -118,7 +123,7 @@ test("text-only limits, policy changes, image-only confidentiality and capabilit
 			shouldGenerateImage: true,
 			ttsAvailable: true,
 		}),
-	);
+	).finally(() => weatherContext.mockRestore());
 	for (const marker of ["[TTS]", "[IMAGE:", "[REACT:", "[QUOTE_REPLY]"])
 		expect(prompt).not.toContain(marker);
 	expect(prompt).toContain("Use plain text");
