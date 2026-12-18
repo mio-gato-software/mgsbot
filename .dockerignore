@@ -21,3 +21,5 @@ out
 *.lcov
 *.tsbuildinfo
 docker-compose.yml
+
+plugins/
