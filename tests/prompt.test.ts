@@ -487,6 +487,16 @@ describe("section: rules.group", () => {
 		expect(out).not.toContain("NEVER respond to conversations");
 	});
 
+	test.each(["groupAutoReply", "groupQuestion", "groupContinuation"] as const)(
+		"%s allows silence for an exchange between other members",
+		async (mode) => {
+			const out = await rulesGroup.render(makeCtx({ [mode]: true }));
+			expect(out).toContain("talking to a particular member");
+			expect(out).toContain("mentally remove your last message");
+			expect(out).toContain("[SILENCE]");
+		},
+	);
+
 	test("allows unmentioned continuation after the bot has spoken", async () => {
 		const out =
 			(await rulesGroup.render(makeCtx({ groupContinuation: true }))) ?? "";

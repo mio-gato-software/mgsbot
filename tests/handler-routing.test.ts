@@ -624,6 +624,7 @@ test.each([
 		const confirmation = spyOn(client.responses, "create").mockResolvedValue({
 			status: "completed",
 			output_text: JSON.stringify({
+				audience: direct ? "bot" : "participant",
 				addressing: direct ? "direct" : "silence",
 			}),
 		} as Awaited<ReturnType<typeof client.responses.create>>);
