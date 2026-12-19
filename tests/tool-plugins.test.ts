@@ -288,7 +288,12 @@ test("live roundups verify individual records without reproducing a whole JSON r
 	}));
 	const delay = { source: 0, path: ["services", 0, "delay"], value: 0 };
 	const draft = "The three lines are running. North is on time.";
-	const run = async (quote: unknown, supported = true) =>
+	const run = async (
+		quote: unknown,
+		supported = true,
+		omitLines?: string[],
+		answer = draft,
+	) =>
 		generateWithWebSearch({
 			...chat,
 			plugins: tools,
@@ -306,16 +311,39 @@ test("live roundups verify individual records without reproducing a whole JSON r
 						});
 					const review = JSON.parse(messages[0]?.content ?? "");
 					expect(review.sources[0].data.services).toEqual(services);
+					expect(review.pluginContext).toHaveLength(1);
+					expect(review.pluginContext[0]).toContain("Provide station times.");
+					expect(JSON.stringify(review)).not.toContain(secret);
 					expect(review.sources[0].text).toBeUndefined();
-					return JSON.stringify({ status: "live", supported, quote });
+					return JSON.stringify({
+						status: "live",
+						supported,
+						quote,
+						omitLines,
+					});
 				},
 			),
 			selectTool: (list, query) =>
 				selectPublicTool(list, query, async () => call()),
-			generate: async () => draft,
+			generate: async () => answer,
 		});
 	expect(await run([...records, delay])).toBe(draft);
+	const aside = "That must be a record!";
+	const annotated = [draft, aside].join("\n");
+	expect(await run(records, true, [aside], annotated)).toBe(draft);
+	for (const answer of [
+		await run(records, false, [aside], annotated),
+		await run(records, true, ["a record!"], annotated),
+		await run(records, true, [aside], [annotated, aside].join("\n")),
+		await run(records, true, [draft]),
+		await run(records, true, [aside], `[REACT:👍]\n${annotated}`),
+	])
+		expect(answer).toBe("No pude confirmar la última actualización.");
+	const fromWrapper = { ...delay, path: ["data", ...delay.path] };
+	expect(await run([...records, fromWrapper])).toBe(draft);
 	for (const invalid of [
+		{ ...fromWrapper, value: 1 },
+		{ ...delay, path: ["data", "data", ...delay.path] },
 		{ ...delay, value: "0" },
 		{ ...delay, value: 2 },
 		{ ...delay, source: 1 },
@@ -327,6 +355,14 @@ test("live roundups verify individual records without reproducing a whole JSON r
 	expect(await run([])).not.toBe(draft);
 	expect(await run("running")).not.toBe(draft);
 	expect(await run(records, false)).not.toBe(draft);
+	reply = () =>
+		Response.json({
+			stale: false,
+			services,
+			data: { services: [{ delay: 4 }] },
+		});
+	expect(await run([fromWrapper])).not.toBe(draft);
+	expect(await run([{ ...fromWrapper, value: 4 }])).toBe(draft);
 });
 
 const now = Date.parse("2026-12-16T14:30:00Z");
@@ -444,6 +480,7 @@ test("a stale automatic lookup can fall back to verified web evidence", async ()
 			const review = JSON.parse(messages[0]?.content ?? "");
 			expect(review.sources).toHaveLength(1);
 			expect(review.sources[0].text).toBe("fresh bulletin");
+			expect(review.pluginContext).toBeUndefined();
 			return JSON.stringify({
 				status: "ended",
 				quote: "fresh bulletin",

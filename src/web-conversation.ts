@@ -512,7 +512,12 @@ export async function generateWithWebSearch(
 				evidence = result.content;
 				if (result.source) {
 					automaticLookup = undefined;
-					event?.addSource(result.source, lookup.external);
+					event?.addSource(
+						result.source,
+						lookup.external
+							? plugins.find((tool) => tool.name === lookup.name)?.instructions
+							: undefined,
+					);
 					input.onSource?.(result.source);
 				}
 			} catch (error) {
