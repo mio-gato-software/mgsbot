@@ -617,3 +617,43 @@ test("plugin context never authorizes an unsafe live query", async () => {
 	expect(answer).toBe("¿A qué evento te refieres?");
 	expect(requests).toEqual([]);
 });
+
+test.each([true, false])(
+	"a rejected structured result can be redrafted once with the same evidence and must pass review (%s)",
+	async (acceptRepair) => {
+		const clean = "Train A departed.";
+		const drafts = ["Train A departed ahead of schedule.", clean];
+		const reviewed: string[] = [];
+		const ongoingEvents = new OngoingEvents(
+			async () => ({
+				answers: {
+					event: { type: "choice", choice: "identify", confidence: 1 },
+				},
+			}),
+			async (_system, messages, operation) => {
+				if (operation === "ongoing-event-identification")
+					return JSON.stringify({ kind: "new", query: "Train A departure" });
+				const data = JSON.parse(messages[0]?.content ?? "");
+				reviewed.push(data.draft);
+				return JSON.stringify({
+					status: "ended",
+					quote: [{ source: 0, path: ["status"], value: response.status }],
+					supported: acceptRepair && data.draft === clean,
+				});
+			},
+		);
+		const answer = await generateWithWebSearch({
+			...chat,
+			plugins: tools,
+			ongoingEvents,
+			selectTool: (list, query) =>
+				selectPublicTool(list, query, async () => call()),
+			generate: async () => drafts.shift() ?? "",
+		});
+		expect(reviewed).toEqual(["Train A departed ahead of schedule.", clean]);
+		expect(requests).toHaveLength(1);
+		expect(answer).toBe(
+			acceptRepair ? clean : "No pude confirmar la última actualización.",
+		);
+	},
+);

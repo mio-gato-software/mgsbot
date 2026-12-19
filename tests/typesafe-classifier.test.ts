@@ -936,3 +936,37 @@ test("uncertain Decisions predicates use text fallbacks without contacting Jev",
 	expect(legacySpy).toHaveBeenCalledTimes(2);
 	expect(fetchSpy).not.toHaveBeenCalled();
 });
+
+test.each([
+	["Vuelve a probarlo.", "bot", "respond"],
+	["Dale otra vez.", "participant", "silence"],
+	["Otra vez, por favor.", "timeout", "silence"],
+] as const)(
+	"a low-confidence continuation gets at most one timeout retry (%s)",
+	async (currentMessage, audience, action) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		let attempts = 0;
+		mockFetch(
+			async () => {
+				if (++attempts === 1 || audience === "timeout")
+					throw new DOMException("Timed out", "TimeoutError");
+				return Response.json({
+					status: "completed",
+					output_text: JSON.stringify({ audience, addressing: "continuation" }),
+				});
+			},
+			() => ({
+				answers: [decisionChoice("participation", "continuation", 0.51)],
+			}),
+		);
+		const result = await classifyGroupSocialIntent({
+			...input,
+			mode: "message",
+			currentMessage,
+			lastBotMessage: "No encontré la información.",
+		});
+		expect(result?.action).toBe(action);
+		expect(attempts).toBe(2);
+		expect(decisionsSpy).toHaveBeenCalledTimes(1);
+	},
+);

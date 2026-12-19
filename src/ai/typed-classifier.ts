@@ -4,6 +4,7 @@ import { log, summarizeError } from "../logger.ts";
 import {
 	abortable,
 	currentOperationSignal,
+	isTimeoutError,
 	requestSignal,
 } from "../operation-deadline.ts";
 import type { GroupSocialDecision } from "./classifiers.ts";
@@ -101,7 +102,7 @@ export async function classifyCreativeNovelty(
 }
 
 export const groupExchangeGuidance =
-	"Identify the intended audience before considering what the bot could contribute. Follow the human exchange even without an explicit reply or name. A short comparison about what someone just showed, a request for what they used, or an explanation of one's previous question usually belongs to that exchange. If the bot interjected, consider whether the latest message still fits the human conversation without that interjection. The bot asking a question does not make the next message its answer. Require evidence that the speaker actually engages with the bot for continuation. This can include a follow-up inference, playful disagreement or a substantive answer, even after a pause, in consecutive messages or from another speaker.";
+	"Identify the intended audience before considering what the bot could contribute. Follow the human exchange even without an explicit reply or name. A short comparison about what someone just showed, a request for what they used, or an explanation of one's previous question usually belongs to that exchange. If the bot interjected, consider whether the latest message still fits the human conversation without that interjection. The bot asking a question does not make the next message its answer. Require evidence that the speaker actually engages with the bot for continuation. A short request to try again after the bot could not answer the speaker is a continuation when it refers to that failed exchange, even in a voice transcript without a mention. A retry directed at another participant still belongs to them. This can include a follow-up inference, playful disagreement or a substantive answer, even after a pause, in consecutive messages or from another speaker.";
 
 export const groupImageGuidance =
 	"When imageAttached is true, interpret the caption as a conversational turn alongside an image. A caption may address the bot by name in its own sentence and then share a reaction, deliver something promised, or follow up on the last exchange without asking a question. Classify a salutation to the bot as direct and an implicit follow-through to its recent message as continuation. An image posted for the group, even on the same topic, does not by itself address the bot.";
@@ -149,6 +150,7 @@ type GroupClassifierContext = {
 
 async function confirmGroupParticipation(
 	state: GroupClassifierContext,
+	retryTimeout = false,
 ): Promise<
 	z.infer<typeof groupParticipationConfirmation>["addressing"] | null
 > {
@@ -196,6 +198,10 @@ async function confirmGroupParticipation(
 		return "silence";
 	} catch (error) {
 		currentOperationSignal()?.throwIfAborted();
+		if (retryTimeout && isTimeoutError(error)) {
+			log.info("[group-addressing] Retrying timed-out continuation check");
+			return confirmGroupParticipation(state);
+		}
 		log.warn(
 			`[group-addressing] Confirmation unavailable: ${summarizeError(error)}`,
 		);
@@ -238,7 +244,12 @@ export async function classifyWithTypedProvider(
 			missingBotTurn ||
 			(choice === "silence" && state.replyTargetIsSameSpeaker)
 		) {
-			const addressing = await confirmGroupParticipation(state);
+			const addressing = await confirmGroupParticipation(
+				state,
+				choice === "continuation" &&
+					!!state.lastBotMessage &&
+					state.replyTargetIsBot === undefined,
+			);
 			log.info(
 				`[group-addressing] ${choice} (${confidence.toFixed(2)}), confirmation: ${addressing ?? "unavailable"}`,
 			);

@@ -264,7 +264,18 @@ export async function generateWithWebSearch(
 		): Promise<string> => {
 			let answer = finalAnswer(draft);
 			const review = input.reviewFinal;
-			if (event) return event.review(answer);
+			if (event)
+				return event.review(answer, async () => {
+					if (remaining() < 20_000) return "";
+					// One fresh draft from the same evidence, without another tool call.
+					const concise = await generateStep(
+						prompt +
+							FINAL_INSTRUCTIONS +
+							"\nA prior draft failed verification. Answer the original question in plain text with only the requested names, exact figures and explicit status established by these sources. Omit commentary, extra claims and control blocks.",
+						() => remaining() - 15_000,
+					);
+					return finalAnswer(concise);
+				});
 			if (!review) return answer;
 			let missing = knownMissing;
 			if (missing === undefined)
