@@ -560,6 +560,22 @@ test("open group questions bypass spontaneous cooldown but quoted and forwarded 
 
 test.each([
 	{
+		label: "a request to the bot about another participant's question",
+		text: "Nora. Ayúdame a entender lo que pregunta Luis sobre el editor.",
+		reply: "none",
+		choice: "direct",
+		confidence: 0.52,
+		direct: true,
+	},
+	{
+		label: "a quoted request to the bot in a human exchange",
+		text: "Luis, yo escribí «Nora. ¿Me explicas lo del editor?»",
+		reply: "none",
+		choice: "direct",
+		confidence: 0.54,
+		direct: false,
+	},
+	{
 		label: "presence check after unrelated chat",
 		text: "Nora. ¿Estás?",
 		reply: "none",
@@ -648,10 +664,18 @@ test.each([
 			expect(decisions).toHaveBeenCalledTimes(1);
 			expect(confirmation).toHaveBeenCalledTimes(1);
 			const request = confirmation.mock.calls[0]?.[0];
+			for (const instructions of [
+				decisions.mock.calls[0]?.[0].questions[0]?.instructions,
+				request?.instructions,
+			]) {
+				expect(instructions).toContain("explain another person's remark");
+				expect(instructions).toContain("Exclude quoted calls");
+			}
 			const confirmationInput = JSON.parse(String(request?.input));
 			expect(confirmationInput).toMatchObject({
 				botName: "Nora",
 				currentMessage: text,
+				recentMessages: "Luis: ¿Alguien conoce un editor de PDF?",
 			});
 			expect(confirmationInput.replyTargetIsSameSpeaker).toBe(
 				reply === "none" ? undefined : reply === "own",
