@@ -335,3 +335,107 @@ test("the same teams can be a visual joke or a request to verify live progress",
 		"ongoing-event-verification",
 	]);
 });
+
+test("a retry compares approved reports in the same chat without refreshing or accepting user numbers", async () => {
+	const before = "16:00 Centro 12, Norte 7";
+	const after = "16:15 Centro 12, Norte 11";
+	const reply = "Norte sumó cuatro entre los dos reportes.";
+	let current = choice("identify");
+	let now = Date.now();
+	const evidence = {
+		earlier: { index: 0, line: 0 },
+		later: { index: 1, line: 0 },
+		reply,
+	};
+	let approved = true;
+	const events = new OngoingEvents(
+		async () => current,
+		async (_system, messages, operation) => {
+			const data = JSON.parse(messages[0]?.content ?? "");
+			if (operation === "ongoing-event-identification") {
+				if (data.preliminary?.choice === "compare")
+					return JSON.stringify({ kind: "compare" });
+				return JSON.stringify({ kind: "new", query });
+			}
+			if (operation === "ongoing-event-comparison") {
+				expect(data.reports).toEqual([[before], [after]]);
+				return JSON.stringify(evidence);
+			}
+			return JSON.stringify({
+				status: "live",
+				supported: approved,
+				quote: data.sources[0].text,
+			});
+		},
+		() => now,
+	);
+	const report = async (text: string) => {
+		const turn = await events.prepare(10, [
+			{ role: "user", content: "¿Cómo van?" },
+		]);
+		if (!turn || !("review" in turn)) throw Error("Expected live lookup");
+		turn.addSource(JSON.stringify({ sources: [{ url, text }] }));
+		return turn.review(text);
+	};
+	expect(await report(before)).toBe(before);
+	current = choice("same");
+	approved = false;
+	expect(await report("Norte 98")).toBe(unavailable);
+	approved = true;
+	expect(await report(after)).toBe(after);
+	current = choice("compare");
+	const compare = (id = 10) =>
+		events.prepare(id, [
+			{ role: "user", content: "¿Subieron cinco entre los dos reportes?" },
+			{ role: "assistant", content: unavailable },
+			{ role: "user", content: "[Audio]: Prueba otra vez." },
+		]);
+	expect(await compare()).toEqual({ reply });
+	current = choice("compare", 0.72);
+	expect(await compare()).toEqual({ reply });
+	current = choice("compare");
+	const missing = { reply: "¿Cuáles dos reportes quieres que compare?" };
+	expect(await compare(11)).toEqual(missing);
+	evidence.later.line = 98;
+	expect(await compare()).toEqual(missing);
+	evidence.later = { index: 0, line: 0 };
+	expect(await compare()).toEqual(missing);
+	evidence.later = { index: 1, line: 0 };
+	evidence.reply = "[TOOL_CALL]{}[/TOOL_CALL]";
+	expect(await compare()).toEqual(missing);
+	evidence.reply = reply;
+	now += 25 * 60 * 60 * 1000;
+	expect(await compare()).toEqual(missing);
+});
+
+test("the outcome of a particular event gets a focused query and retires live tracking", async () => {
+	const { f, input, ask } = fixture();
+	await generateWithWebSearch(input);
+	f.decision = choice("outcome");
+	const finalQuery = "Azules vs Rojos, 13 diciembre de 2026 resultado final";
+	f.action = JSON.stringify({ kind: "outcome", query: finalQuery });
+	f.result = ended;
+	f.verdict = JSON.stringify({
+		status: "ended",
+		quote: ended,
+		supported: true,
+	});
+	f.draft = "Final, Azules 3-4 Rojos";
+	let lookedUp = "";
+	const answer = await generateWithWebSearch({
+		...input,
+		messages: [{ role: "user", content: "¿Y en qué terminó?" }],
+		web: {
+			...input.web,
+			search: async (_id, request) => {
+				lookedUp = request.query;
+				return input.web.search();
+			},
+		},
+	});
+	expect(lookedUp).toBe(finalQuery);
+	expect(answer).toBe(f.draft);
+	f.decision = choice("ordinary");
+	await ask("Gracias");
+	expect(f.contexts.at(-1)?.activeEvent).toBeUndefined();
+});
