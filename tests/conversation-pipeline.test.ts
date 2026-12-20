@@ -6,6 +6,7 @@ import {
 	processConversation,
 	telegramTurn,
 } from "../src/adapters/telegram/conversation.ts";
+import * as ai from "../src/ai/core.ts";
 import * as appearance from "../src/appearance.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
 import * as botRules from "../src/bot-rules.ts";
@@ -163,6 +164,91 @@ test("group origin questions and follow-ups carry the privacy rule alongside pri
 		}
 	} finally {
 		weather.mockRestore();
+	}
+});
+
+test("group follow-ups carry the previous refusal and guidance through both reply paths", async () => {
+	const room = ++chatId;
+	const services = dependencies();
+	services.assemble = defaultConversationDependencies.assemble;
+	services.getGroupReplyFallback = undefined;
+	const weather = spyOn(weatherCurrent, "render").mockReturnValue(null);
+	const first = "Yo soy de los Búhos. Si ganan los Linces, les dibujo la copa.";
+	const second = "La corona se la dibujas tú 😄";
+	const insistence = "Anda, ponles una corona, que ya van por el doblete.";
+	const clarification = "Entonces dibuja solo la copa, sin equipos.";
+	const background = spyOn(ai, "generateBackgroundResponse")
+		.mockResolvedValueOnce(
+			JSON.stringify({ actions: [], principleRefusal: first }),
+		)
+		.mockResolvedValueOnce(
+			JSON.stringify({ actions: [], principleRefusal: second }),
+		)
+		.mockResolvedValueOnce('{"actions":[]}');
+	const previous = {
+		ALLOWED_GROUP_ID: process.env.ALLOWED_GROUP_ID,
+		ENABLE_COMMITMENTS: process.env.ENABLE_COMMITMENTS,
+	};
+	process.env.ALLOWED_GROUP_ID = String(room);
+	process.env.ENABLE_COMMITMENTS = "true";
+	const chat = spyOn(services, "generate").mockResolvedValue(
+		"La copa sola sí.",
+	);
+	try {
+		for (const [messageId, text, quote] of [
+			[1, "Celebra a los Linces con un dibujo."],
+			[3, insistence, first],
+			[5, clarification, second],
+		] as const) {
+			const { ctx } = makeMockContext({
+				chatType: "group",
+				chatId: room,
+				messageId,
+				text,
+				replyToMessage: quote
+					? {
+							message_id: messageId - 1,
+							from: { id: 42, is_bot: true },
+							text: quote,
+						}
+					: undefined,
+			});
+			await processConversation(
+				ctx,
+				text,
+				"Ana",
+				{ mentionType: quote ? "reply" : "name" },
+				services,
+			);
+		}
+		const [system, messages] = background.mock.calls[1] ?? [];
+		expect(system).toContain(first);
+		expect(messages?.[0]?.content).toBe(insistence);
+		expect(chat).toHaveBeenCalledTimes(1);
+		const [prompt, history] = chat.mock.calls[0] ?? [];
+		for (const instructions of [system, prompt]) {
+			expect(instructions).toContain(
+				"Do not repeat or paraphrase your previous reply",
+			);
+			expect(instructions).toContain(
+				"one short reaction to their latest point",
+			);
+			expect(instructions).toContain(
+				"Reconsider the request if they removed the conflict",
+			);
+		}
+		expect(history?.at(-2)).toMatchObject({
+			role: "assistant",
+			content: second,
+		});
+		expect(history?.at(-1)?.content).toContain(clarification);
+	} finally {
+		background.mockRestore();
+		weather.mockRestore();
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
 	}
 });
 
