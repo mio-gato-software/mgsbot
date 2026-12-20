@@ -95,6 +95,7 @@ test("simple mode isolates prior memory and disables audio and image effects acr
 	const out = run(
 		true,
 		`
+ import {handleVideo} from "./src/adapters/telegram/video.ts";
  import {registerVoiceHandlers} from "./src/adapters/telegram/voice.ts";
  import {makeMockContext} from "./tests/helpers/telegram-mock.ts";
  import {loadSensory} from "./src/memory/sensory.ts";
@@ -109,6 +110,9 @@ test("simple mode isolates prior memory and disables audio and image effects acr
  ctx.getFile=async()=>{calls++;throw Error("Unexpected download")};
  await handlers["message:"+kind](ctx);
  }
+ const video = makeMockContext({chatId:9,video_note:{file_id:"test",duration:5}});
+ await handleVideo(video.ctx,"test",video.ctx.message);
+ if(video.spies.replies.length || video.spies.chatActions.length) throw Error("unexpected video response");
  const {ctx,spies}=makeMockContext({chatId:9,text:"Question"});
  const buffer=await loadSensory(9);
  if(buffer.messages.length)throw Error("read old history");

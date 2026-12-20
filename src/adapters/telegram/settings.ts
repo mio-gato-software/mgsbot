@@ -9,6 +9,7 @@ import {
 	resolveClassifierProvider,
 	resolveEmbeddingModel,
 	resolveEmbeddingProvider,
+	resolveVideoProvider,
 } from "../../ai/platform.ts";
 import { getBaseImagePath } from "../../appearance.ts";
 import { loadBotRules } from "../../bot-rules.ts";
@@ -96,7 +97,7 @@ function summary(env: NodeJS.ProcessEnv) {
 			resolveBackgroundProvider(env) +
 			"  /  Vectores · " +
 			resolveEmbeddingProvider(env),
-		`Imágenes · ${resolveImageProviderName(env) ?? "—"}`,
+		`Imágenes · ${resolveImageProviderName(env) ?? "—"}  /  Videos · ${resolveVideoProvider(env)}`,
 		"Transcripción · " +
 			(resolveSttProviderOrder(env).join(" → ") || "—") +
 			"  /  Voz · " +

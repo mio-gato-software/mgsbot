@@ -41,6 +41,10 @@ export function telegramTurn(
 		hasAttachment: !!(
 			ctx.message?.animation ||
 			ctx.message?.document ||
+			ctx.message?.video ||
+			ctx.message?.video_note ||
+			ctx.message?.reply_to_message?.video ||
+			ctx.message?.reply_to_message?.video_note ||
 			ctx.message?.photo
 		),
 		incomingImage: getMessageImage(ctx),

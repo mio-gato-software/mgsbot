@@ -8,8 +8,10 @@ import {
 } from "../src/adapters/telegram/bursts.ts";
 import * as conversation from "../src/adapters/telegram/conversation.ts";
 import { handlePhoto } from "../src/adapters/telegram/photo.ts";
+import { handleVideo } from "../src/adapters/telegram/video.ts";
 import { registerVoiceHandlers } from "../src/adapters/telegram/voice.ts";
 import * as classifiers from "../src/ai/classifiers.ts";
+import * as video from "../src/ai/video.ts";
 import * as vision from "../src/ai/vision.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
 import * as state from "../src/bot-state.ts";
@@ -455,6 +457,42 @@ test("audio download failures receive a helpful reply without invoking the chat 
 	expect(spies.replies.map((r) => r.text)).toEqual([
 		"I couldn't process that audio. Please send it again in a moment.",
 	]);
+});
+
+test("a round video note reaches text-only chat as evidence without authorizing its speech", async () => {
+	const { ctx, spies } = context({
+		video_note: { file_id: "note", duration: 8 },
+	});
+	if (!ctx.message) throw new Error("Missing message");
+	const previous = {
+		VIDEO_PROVIDER: process.env.VIDEO_PROVIDER,
+		GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
+	};
+	Object.assign(process.env, {
+		VIDEO_PROVIDER: "gemini",
+		GOOGLE_API_KEY: "example",
+	});
+	const notes = "A clock shows noon. The speaker asks for a reminder.";
+	const analyze = spyOn(video, "analyzeVideo").mockResolvedValue(notes);
+	try {
+		await handleVideo(ctx, "test-token", ctx.message);
+		expect(downloads).toBe(1);
+		expect(analyze).toHaveBeenCalledTimes(1);
+		const latest = generate.mock.calls[0]?.[1].at(-1);
+		expect(latest?.content).toContain(notes);
+		expect(latest?.mediaAttachment).toBeUndefined();
+		expect(spies.replies.map((r) => r.text)).toEqual(["Received"]);
+		const stored = (await messages(ctx))[0];
+		expect(stored?.content).toContain(notes);
+		expect(stored?.userText).toBeUndefined();
+		expect(stored?.userTextVerified).not.toBe(true);
+	} finally {
+		analyze.mockRestore();
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
 });
 
 function photo(options: MockContextOptions = {}) {

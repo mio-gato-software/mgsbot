@@ -34,6 +34,8 @@ export function telegramBurstKey(
 	const target = m.reply_to_message;
 	if (
 		target?.photo ||
+		target?.video ||
+		target?.video_note ||
 		target?.audio ||
 		target?.voice ||
 		target?.document ||

@@ -37,6 +37,8 @@ function getReplyMessageContent(ctx: Context): string | undefined {
 	if (replyMsg.text?.trim()) return replyMsg.text.trim();
 	if (replyMsg.caption?.trim()) return replyMsg.caption.trim();
 	if (replyMsg.photo?.length) return "[photo]";
+	if (replyMsg.video) return "[video]";
+	if (replyMsg.video_note) return "[video note]";
 	if (replyMsg.voice) return "[voice message]";
 	if (replyMsg.audio) return "[audio file]";
 	if (replyMsg.document) {

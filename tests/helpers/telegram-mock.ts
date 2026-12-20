@@ -18,7 +18,12 @@ export interface MockMessageEntity {
 	length: number;
 }
 
-export interface MockReplyToMessage {
+interface MockVideo {
+	video?: { file_id: string; duration: number; file_size?: number };
+	video_note?: { file_id: string; duration: number; file_size?: number };
+}
+
+export interface MockReplyToMessage extends MockVideo {
 	message_id?: number;
 	from?: MockUser;
 	text?: string;
@@ -29,7 +34,7 @@ export interface MockReplyToMessage {
 	document?: { file_id: string; file_name?: string; mime_type?: string };
 }
 
-export interface MockContextOptions {
+export interface MockContextOptions extends MockVideo {
 	chatType?: "private" | "group" | "supergroup";
 	chatId?: number;
 	from?: MockUser;
@@ -90,6 +95,8 @@ export function makeMockContext(
 				caption: options.caption,
 				entities: options.entities,
 				caption_entities: options.captionEntities,
+				video: options.video,
+				video_note: options.video_note,
 				voice: options.voice,
 				audio: options.audio,
 				photo: options.photo,

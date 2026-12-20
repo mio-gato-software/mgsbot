@@ -40,6 +40,7 @@ const featureLabels = {
 	CLASSIFIER_PROVIDER: ["Decisions", "Decisiones"],
 	VISION_PROVIDER: ["Read images", "Leer imágenes"],
 	DOCUMENT_PROVIDER: ["Read PDFs", "Leer PDF"],
+	VIDEO_PROVIDER: ["Read Telegram videos", "Leer videos de Telegram"],
 	IMAGE_PROVIDER: ["Generate images", "Generar imágenes"],
 	EMBEDDING_PROVIDER: ["Vector search", "Búsqueda vectorial"],
 	STT_PROVIDER: ["Transcription", "Transcripción"],

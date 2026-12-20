@@ -106,9 +106,18 @@ When `AI_PLATFORM` is unset, the bot sends the owner a private startup alert on 
 | Intent and routing | `CLASSIFIER_PROVIDER`, `CLASSIFIER_MODEL` | DeepSeek uses Flash for structured decisions. Other platforms default to `openai-decisions` with an OpenAI key. Select `typesafe` with `TYPESAFE_API_KEY` for Jev. Richer interpretation can use generation models |
 | Semantic search | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | OpenAI uses `text-embedding-3-large`, Gemini uses `gemini-embedding-2`. Both default to 768 dimensions. Changing these can trigger a billable rebuild at startup. Review `AUTO_REEMBED` first |
 | Photo analysis and PDFs | `VISION_PROVIDER`, `VISION_MODEL`, `DOCUMENT_PROVIDER`, `DOCUMENT_MODEL` | Photos go straight to chat when the selected vision provider and model match. Otherwise chat receives a description. PDF adapters support OpenAI, Gemini, DeepSeek, fal, OpenRouter and Anthropic. YouTube analysis requires Gemini and `GOOGLE_API_KEY` |
+| Telegram videos and video notes | `VIDEO_PROVIDER`, `VIDEO_MODEL`, `VIDEO_MAX_DURATION_SECONDS` | [Analyze clips](#analyze-telegram-videos) with OpenAI GPT-6.3 Astra or Gemini, independently of chat and photo analysis |
 | Speech recognition | `STT_PROVIDER` | Selects the platform first, then OpenAI, Gemini, DeepSeek, fal, Lemonfox. Skips DeepSeek for unsupported MIME types or files over 8 MiB. Explicit selection restricts uploads to one provider |
 | Voice replies | `TTS_PROVIDER` | Automatic priority is OpenAI, ElevenLabs, Inworld, Lemonfox, fal, Cartesia. Check voice IDs in the sample |
 | Generated photos | `IMAGE_PROVIDER` | OpenAI, Gemini or fal. OpenAI defaults to `gpt-image-2.6-sunburst`. [Visual reactions](#configure-sarcastic-image-reactions) require direct OpenAI |
+
+### Analyze Telegram videos
+
+Send a Telegram video or round video note in a private chat. Add a caption or reply to the original clip with a question. Each explicit reply can trigger a new analysis and charge. In a group, mention the bot in the caption or reply to a bot message with the clip. Passive posts contribute only a marker and any caption. Simple mode skips media.
+
+Set `VIDEO_PROVIDER=openai` with `OPENAI_API_KEY` for [GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/tools-video-understanding), or `VIDEO_PROVIDER=gemini` with `GOOGLE_API_KEY` for [Gemini](https://ai.google.dev/gemini-api/docs/video-understanding). Leave `VIDEO_MODEL` unset to use `gpt-6.3-astra` or `gemini-3.6-flash` respectively. You can override the Gemini default with a video-capable model. Automatic selection follows a compatible platform, then available OpenAI and Google keys in that order. A failed analysis stays with the selected provider. YouTube links still use Gemini separately.
+
+Clips are limited to 20 MiB and 120 seconds by default. Set `VIDEO_MAX_DURATION_SECONDS` to a positive integer to change the duration limit. The bot processes the MP4 in memory. It sends Gemini inline data or uploads a temporary file for OpenAI hosted video reads, requests deletion after analysis and sets a one-hour expiry. The chat provider receives text notes about the images and audio. Those notes can enter conversation history. Only the user's own caption or text reply can authorize agenda changes.
 
 ### Use DeepSeek Flash
 

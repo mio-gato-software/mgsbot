@@ -9,6 +9,14 @@ Living document. Rules:
 
 ## Pending
 
+### Verify Telegram video analysis with live provider accounts
+
+- **Why** — Offline tests verify request formats, routing and cleanup. Account access to hosted video reads, response time and audiovisual accuracy need a live check.
+- **Prerequisites** — A private test bot with an isolated store, both provider keys, access to Astra hosted reads and a small analysis budget.
+- **What to do** — Keep chat fixed. Try each `VIDEO_PROVIDER` with a short synthetic MP4 containing a timed visual change and a spoken phrase. Ask about the timing in a caption, reply to the clip about the phrase, then send a round video note. Check the answers and OpenAI file deletion. Keep credentials and test records private.
+- **Size** — Small with test accounts ready.
+- Added 2026-12-19.
+
 ### Verify visual reactions with a test Telegram account and OpenAI GIF access
 
 - **Why** — Offline tests cover the cooldown, API request formats, preview generation and delivery receipts. They cannot measure whether the model catches a visual joke or confirm GIF access for a particular account.
