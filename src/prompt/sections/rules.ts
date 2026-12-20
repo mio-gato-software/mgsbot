@@ -1,4 +1,7 @@
-import { CHARACTER_COHERENCE } from "../../character-guidance.ts";
+import {
+	CHARACTER_COHERENCE,
+	FOLLOW_UP_REPLY,
+} from "../../character-guidance.ts";
 import { loadConfig } from "../../config.ts";
 import { normalizeName } from "../../memory/queries.ts";
 import type { PromptContext, PromptSection, PromptSpeaker } from "../types.ts";
@@ -8,6 +11,7 @@ function behaviorBullets(ctx: PromptContext) {
 		"Always respond in the language you are spoken to in.",
 		"Read the room. Adapt your tone to the conversation.",
 		"Be concise: short, direct responses, like in a real chat.",
+		FOLLOW_UP_REPLY,
 		ctx.channel?.markdown === false
 			? "Use plain text without markup."
 			: "Message format: *bold* (single asterisk), _italic_ (underscore). NEVER use double asterisks. Don't use headings, bullet points, or code blocks.",
