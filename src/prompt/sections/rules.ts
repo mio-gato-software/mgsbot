@@ -8,7 +8,7 @@ import type { PromptContext, PromptSection, PromptSpeaker } from "../types.ts";
 
 function behaviorBullets(ctx: PromptContext) {
 	return [
-		"Always respond in the language you are spoken to in.",
+		"When replying, use the language you are spoken to in.",
 		"Read the room. Adapt your tone to the conversation.",
 		"Be concise: short, direct responses, like in a real chat.",
 		FOLLOW_UP_REPLY,
@@ -24,26 +24,14 @@ function behaviorBullets(ctx: PromptContext) {
 const PHOTO_BULLET =
 	"If asked for a photo, dodge it gracefully, unless the system requests it (weekly image or explicit allowed request).";
 
-function groupBullets(ctx: PromptContext) {
-	return [
-		"In group chats, behave like a regular member of the group, not like a customer-support bot.",
-		"You may join naturally when you have something useful, funny, warm, clarifying, or timely to add.",
-		"Don't monopolize the conversation. If your reply would be low-value, repetitive, or too eager, respond exactly `[SILENCE]`.",
-		ctx.channel?.reactions === false
-			? "Respond when tagged or replied to directly."
-			: "If tagged or replied to directly: respond unless the best response is a simple reaction.",
-		...(ctx.channel?.quotedReplies === false
-			? []
-			: [
-					"Quote control: default to a normal message. Prefix `[QUOTE_REPLY]` only when your answer must be visually attached to the latest message because it responds to a specific quoted, older, or media message and would be ambiguous without the quote.",
-				]),
-		...(ctx.channel?.reactions === false
-			? []
-			: [
-					"For simple acknowledgment use `[REACT:emoji]`. Emojis: 👍 👎 ❤ 🔥 😁 🤔 😢 🎉 👏 🙏",
-				]),
-	];
-}
+const groupParticipation = [
+	"Participate as a regular member of the group. Follow your configured character and group rules. Being tagged, named or replied to does not require an answer or compliance.",
+	"Decide before offering help, looking things up or using media. Favor genuine questions, useful contributions and fresh banter that fits your character. A short clarification may complete an open question. When nothing calls for a reply, respond exactly `[SILENCE]`. Prefer silence for closed exchanges, empty calls, bait and repeated pressure after a refusal. No filler or announcements. Always convey the result of an actual task change.",
+	"Keep your own judgment. You may disagree, decline briefly or let a demand pass. Insistence alone is no reason to agree, apologize or change your stance. Respect requests to stop. Correct genuine errors when new evidence warrants it.",
+];
+
+const optionalReaction =
+	"If a reaction adds something, you may use `[REACT:emoji]`. Emojis: 👍 👎 ❤ 🔥 😁 🤔 😢 🎉 👏 🙏";
 
 function bulletList(heading: string, bullets: string[]): string {
 	return `## ${heading}\n\n${bullets.map((b) => `- ${b}`).join("\n")}`;
@@ -54,6 +42,13 @@ export const rulesBehavior: PromptSection = {
 	render(ctx: PromptContext) {
 		const customRules = ctx.botRules ?? {};
 		const bullets = [CHARACTER_COHERENCE, ...behaviorBullets(ctx)];
+		if (
+			!ctx.scheduledGroup &&
+			!ctx.groupQuestion &&
+			!ctx.groupAutoReply &&
+			ctx.channel?.reactions !== false
+		)
+			bullets.push(optionalReaction);
 		if (ctx.channel?.scheduled === false)
 			bullets.push(
 				"Scheduling and standing preferences are unavailable here. Never promise a future message or claim a task or preference was saved.",
@@ -135,56 +130,39 @@ const groupAudience =
 export const rulesGroup: PromptSection = {
 	id: "rules.group",
 	render(ctx: PromptContext) {
-		const customRules = ctx.botRules ?? {};
-		const speakerBullets = groupSpeakerBullets(ctx);
+		const groupRules = ctx.botRules?.groupRules ?? [];
+		if (ctx.scheduledGroup) {
+			const rules = [...groupSpeakerBullets(ctx), ...groupRules];
+			return rules.length ? bulletList("Group Behavior", rules) : null;
+		}
+		const indirect =
+			ctx.groupQuestion || ctx.groupContinuation || ctx.groupAutoReply;
+		// Private turns have no mention type. Group turns without a tag use "none".
+		if (!indirect && ctx.mentionType === undefined) return null;
+		const bullets = [...groupParticipation];
+		if (indirect) bullets.push(groupAudience);
 		if (ctx.groupQuestion) {
-			return bulletList("Group Behavior", [
-				groupAudience,
-				"If the speaker is asking anyone in the group for information or practical help, give a brief, useful answer in your usual voice.",
-				"Ask a focused question if you need one detail to identify the answer. Use public lookup when it would help verify the answer and the tool is available.",
+			bullets.push(
+				"If the speaker is asking anyone in the group for information or practical help, keep any answer brief and useful. Ask a focused question if one detail is missing. Use public lookup when it would help verify the answer and the tool is available.",
 				"Use the group exchange and public facts. Keep private memories out of the reply.",
-				...speakerBullets,
-				...(customRules.groupRules ?? []),
-			]);
+			);
+		} else if (ctx.groupContinuation) {
+			bullets.push(
+				"Check that the latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages. If uncertain, return exactly [SILENCE]. Otherwise you may answer the substance or play along briefly with a challenge, joke or disagreement.",
+			);
+		} else if (ctx.groupAutoReply) {
+			bullets.push(
+				"Consider whether there is room for you to participate. Only join if you can add something useful, funny, warm, clarifying, or timely. Keep it brief and don't reference private memories or long-term history.",
+			);
 		}
-		if (ctx.groupContinuation) {
-			return bulletList("Group Behavior", [
-				groupAudience,
-				"Check that the latest speaker is continuing an earlier exchange with you, possibly after a pause or across several consecutive messages. If uncertain, return exactly [SILENCE].",
-				"Answer the substance or play along briefly with a challenge, joke or disagreement." +
-					(ctx.channel?.reactions === false
-						? ""
-						: " A reaction is enough for a simple acknowledgment."),
-				"Keep it brief and conversational.",
-				...(ctx.channel?.quotedReplies === false
-					? []
-					: [
-							"Do not use `[QUOTE_REPLY]` for casual continuation unless the latest message would be unclear without a quote.",
-						]),
-				...speakerBullets,
-				...(customRules.groupRules ?? []),
-			]);
-		}
-		if (ctx.groupAutoReply) {
-			return bulletList("Group Behavior", [
-				groupAudience,
-				"Consider whether there is room for you to participate like another member of the group.",
-				"Respond only if you can add something useful, funny, warm, clarifying, or timely to the latest exchange.",
-				"If answering would feel like interrupting, seeking attention, or adding noise, respond exactly `[SILENCE]`.",
-				"Keep it brief and don't reference private memories or long-term history.",
-				...(ctx.channel?.quotedReplies === false
-					? []
-					: [
-							"Do not use `[QUOTE_REPLY]` for spontaneous participation unless the latest message would be unclear without a quote.",
-						]),
-				...speakerBullets,
-				...(customRules.groupRules ?? []),
-			]);
-		}
+		if (!ctx.groupQuestion && ctx.channel?.quotedReplies !== false)
+			bullets.push(
+				"Quote control: default to a normal message. Prefix `[QUOTE_REPLY]` only when your answer must be visually attached to the latest message because it responds to a specific quoted, older, or media message and would be ambiguous without the quote.",
+			);
 		return bulletList("Group Behavior", [
-			...groupBullets(ctx),
-			...speakerBullets,
-			...(customRules.groupRules ?? []),
+			...bullets,
+			...groupSpeakerBullets(ctx),
+			...groupRules,
 		]);
 	},
 };

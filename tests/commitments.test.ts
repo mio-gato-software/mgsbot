@@ -149,6 +149,35 @@ test("a principle conflict prevents an agenda mutation or manual run", async () 
 	expect(await store.read()).toEqual(before);
 });
 
+test("a silent refusal is reserved for group follow-ups and cannot run actions", async () => {
+	const prior = { role: "model", text: "No elijo por ti." };
+	for (const [chatId, recentConversation, allowed] of [
+		[-99, [prior], true],
+		[-99, [], false],
+		[1, [prior], false],
+	] as const) {
+		const replies: string[] = [];
+		const context = await handleCommitmentRequest(
+			{ ...input, chatId, recentConversation: [...recentConversation] },
+			{
+				store,
+				now: () => now,
+				interpret: async () =>
+					plan([action()], { principleRefusal: "[SILENCE]" }),
+			},
+			{
+				reply: (text) => replies.push(text),
+				run: async () => {
+					throw new Error("Unexpected execution");
+				},
+			},
+		);
+		expect(replies).toEqual(allowed ? ["[SILENCE]"] : []);
+		if (!allowed) expect(context).toContain("No action was taken");
+		expect((await store.read()).tasks).toHaveLength(0);
+	}
+});
+
 test("weekends, specific weekdays, end dates, DST and month ends are calendar-based", () => {
 	const weekdays = scheduleSchema.parse({
 		frequency: "daily",

@@ -2,8 +2,8 @@ import type { MessageId } from "./contracts/messaging.ts";
 /**
  * Type of mention detected in a group message.
  * - "none": Bot not mentioned at all
- * - "reply": User replied to bot's message (always respond)
- * - "tag": User @mentioned the bot (always respond)
+ * - "reply": User replied to bot's message
+ * - "tag": User @mentioned the bot
  * - "name": The social router identified the bot as the direct addressee (a name is optional)
  */
 export type MentionType = "none" | "reply" | "tag" | "name";

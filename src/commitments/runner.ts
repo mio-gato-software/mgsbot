@@ -7,6 +7,7 @@ import { trackBackground } from "../background-tasks.ts";
 import { BOT_TZ } from "../bot-time.ts";
 import { logBotMessage } from "../chat-logger.ts";
 import { type MessagingPort, sendText } from "../contracts/messaging.ts";
+import { isGroupId } from "../core/access.ts";
 import { log } from "../logger.ts";
 import { withChatLock } from "../memory/locks.ts";
 import { drainPromotionSpool } from "../memory/promotion.ts";
@@ -290,7 +291,9 @@ async function generateScheduledReport(
 			},
 		],
 	});
-	const base = await services.assemble(buildPromptContext(context));
+	const base = await services.assemble(
+		buildPromptContext({ ...context, scheduledGroup: isGroupId(task.chatId) }),
+	);
 	const preferences = preferenceContext(
 		matchingPreferences(
 			await services.store.preferences(task.chatId),
@@ -430,7 +433,11 @@ export async function observeScheduledEvent(
 		(source) => evidence.push(source),
 	);
 	const persona = await services.assemble(
-		buildPromptContext({ relevantFacts: [], relevantEpisodes: [] }),
+		buildPromptContext({
+			relevantFacts: [],
+			relevantEpisodes: [],
+			scheduledGroup: isGroupId(task.chatId),
+		}),
 	);
 	return { evidence, checkedAt, persona };
 }

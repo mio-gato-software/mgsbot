@@ -162,6 +162,40 @@ describe("assembled character prompt", () => {
 
 	afterEach(() => restore());
 
+	test("group participation rules stay out of private conversations", async () => {
+		const botRules = { groupRules: ["Join only for an open puzzle."] };
+		const direct = await render({ botRules });
+		expect(direct).not.toContain("Join only for an open puzzle.");
+		expect(direct).not.toContain("[QUOTE_REPLY]");
+		const addressed = await render({ botRules, mentionType: "tag" });
+		expect(addressed).toContain("Join only for an open puzzle.");
+		const scheduled = await render({ botRules, scheduledGroup: true });
+		expect(scheduled).toContain("Join only for an open puzzle.");
+		expect(scheduled).not.toContain("[SILENCE]");
+		expect(scheduled).not.toContain("[REACT:emoji]");
+	});
+
+	test.each(["tag", "reply", "name"] as const)(
+		"a %s allows an independent choice before tools or media",
+		async (mentionType) => {
+			const prompt = await render({
+				mentionType,
+				ttsAvailable: true,
+				userAttachedImage: true,
+				imageGenerationAvailable: true,
+				mode: { simpleAssistant: false, fullAccess: true, tutor: false },
+			});
+			expect(prompt).toContain("does not require an answer or compliance");
+			expect(prompt).toContain("Insistence alone");
+			expect(prompt).toContain("short clarification");
+			expect(prompt).toContain("respond exactly `[SILENCE]`");
+			expect(prompt).not.toContain("respond unless");
+			expect(prompt).not.toContain("acknowledge the call briefly");
+			expect(prompt).not.toContain("without hesitating");
+			expect(prompt).not.toContain("Give ONLY one short reaction");
+		},
+	);
+
 	for (const chat of ["private", "group"]) {
 		const context = chat === "group" ? group : {};
 		for (const setting of ["moderate", "high", "disabled"]) {
@@ -186,10 +220,9 @@ describe("assembled character prompt", () => {
 				expect(prompt).not.toContain("Imagine what you'd be doing");
 				expect(prompt).not.toContain("NEVER reveal or hint");
 				expect(prompt).not.toContain("deny it naturally");
-				expect(prompt).toContain(
-					"For simple acknowledgment use `[REACT:emoji]`",
-				);
-				expect(prompt).toContain("respond exactly `[SILENCE]`");
+				expect(prompt).toContain("[REACT:emoji]");
+				expect(prompt.includes("## Group Behavior")).toBe(chat === "group");
+				expect(prompt.includes("[SILENCE]")).toBe(chat === "group");
 				expect(prompt).not.toContain("Ask questions, connect ideas");
 				expect(prompt).not.toContain("Be playful and funny");
 				expect(
@@ -471,7 +504,8 @@ describe("section: rules.behavior", () => {
 
 describe("section: rules.group", () => {
 	test("allows natural group participation by default", async () => {
-		const out = (await rulesGroup.render(makeCtx())) ?? "";
+		const out =
+			(await rulesGroup.render(makeCtx({ mentionType: "none" }))) ?? "";
 		expect(out).toContain("regular member of the group");
 		expect(out).toContain("[QUOTE_REPLY]");
 		expect(out).toContain("[SILENCE]");
@@ -509,7 +543,8 @@ describe("section: rules.group", () => {
 	test("a socially direct turn does not require a literal name mention", async () => {
 		const out = await mentionGroupName.render(makeCtx({ mentionType: "name" }));
 		expect(out).toContain("addressing you directly");
-		expect(out).not.toContain("[SILENCE]");
+		expect(out).toContain("still-open question");
+		expect(out).toContain("needs no acknowledgment");
 	});
 });
 

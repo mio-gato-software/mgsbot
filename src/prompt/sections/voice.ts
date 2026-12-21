@@ -16,7 +16,7 @@ Think about how a real friend decides when to send audio instead of text:
 
 Use it when you feel your response gains something by being heard: emotion, warmth, humor, drama, intimacy. Don't use it for informative responses, short ones, or when text works just as well.
 
-If the user directly asks you to send an audio or voice note, do it without hesitating — use the [TTS] marker with your response.
+When fulfilling a request for audio or a voice note, use the [TTS] marker with your response.
 
 Don't overuse the marker. If you use it too much it loses its charm. Use it maybe 1 in every 5 or 6 responses, when it really adds something.`;
 

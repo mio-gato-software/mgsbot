@@ -176,6 +176,7 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 	const first = "Yo soy de los Búhos. Si ganan los Linces, les dibujo la copa.";
 	const second = "La corona se la dibujas tú 😄";
 	const insistence = "Anda, ponles una corona, que ya van por el doblete.";
+	const repeated = "Te lo repito, ponles la corona.";
 	const clarification = "Entonces dibuja solo la copa, sin equipos.";
 	const background = spyOn(ai, "generateBackgroundResponse")
 		.mockResolvedValueOnce(
@@ -184,6 +185,7 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 		.mockResolvedValueOnce(
 			JSON.stringify({ actions: [], principleRefusal: second }),
 		)
+		.mockResolvedValueOnce('{"actions":[],"principleRefusal":"[SILENCE]"}')
 		.mockResolvedValueOnce('{"actions":[]}');
 	const previous = {
 		ALLOWED_GROUP_ID: process.env.ALLOWED_GROUP_ID,
@@ -198,9 +200,10 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 		for (const [messageId, text, quote] of [
 			[1, "Celebra a los Linces con un dibujo."],
 			[3, insistence, first],
-			[5, clarification, second],
+			[5, repeated, second],
+			[6, clarification],
 		] as const) {
-			const { ctx } = makeMockContext({
+			const { ctx, spies } = makeMockContext({
 				chatType: "group",
 				chatId: room,
 				messageId,
@@ -220,9 +223,14 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 				{ mentionType: quote ? "reply" : "name" },
 				services,
 			);
+			if (text === repeated) {
+				expect(spies.replies).toHaveLength(0);
+				expect(spies.reactions).toHaveLength(0);
+			}
 		}
 		const [system, messages] = background.mock.calls[1] ?? [];
 		expect(system).toContain(first);
+		expect(system).toContain('"principleRefusal":"[SILENCE]"');
 		expect(messages?.[0]?.content).toBe(insistence);
 		expect(chat).toHaveBeenCalledTimes(1);
 		const [prompt, history] = chat.mock.calls[0] ?? [];
@@ -237,10 +245,11 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 				"Reconsider the request if they removed the conflict",
 			);
 		}
-		expect(history?.at(-2)).toMatchObject({
+		expect(history?.at(-3)).toMatchObject({
 			role: "assistant",
 			content: second,
 		});
+		expect(history?.at(-2)?.content).toContain(repeated);
 		expect(history?.at(-1)?.content).toContain(clarification);
 	} finally {
 		background.mockRestore();
@@ -250,6 +259,60 @@ test("group follow-ups carry the previous refusal and guidance through both repl
 			else process.env[key] = value;
 		}
 	}
+});
+
+test("a group can leave repeated pressure unanswered and resume on a real clarification", async () => {
+	const room = ++chatId;
+	const services = dependencies();
+	services.assemble = defaultConversationDependencies.assemble;
+	const weather = spyOn(weatherCurrent, "render").mockReturnValue(null);
+	const history: string[][] = [];
+	const outputs = [
+		"No voy a elegir por ti.",
+		"[SILENCE]",
+		"[SILENCE]",
+		"[SILENCE]",
+		"El azul cuesta menos.",
+	] as const;
+	services.generate = async (system, messages) => {
+		expect(system).toContain("does not require an answer or compliance");
+		history.push(messages.map((message) => message.content));
+		return outputs[history.length - 1] ?? "";
+	};
+	const turns = [
+		["tag", "Escoge mi regalo por mí."],
+		["reply", "Vamos, decide tú de una vez."],
+		["name", "¡Iris!"],
+		["reply", "Bueno, ya entendí."],
+		[
+			"name",
+			"Solo compara precios. El rojo vale 20 y el azul 10, ¿cuál sale más barato?",
+		],
+	] as const;
+	const replies: string[] = [];
+	try {
+		for (const [i, [mentionType, text]] of turns.entries()) {
+			const { ctx, spies } = makeMockContext({
+				chatType: "group",
+				chatId: room,
+				messageId: i * 2 + 1,
+				text,
+			});
+			await processConversation(ctx, text, "Ada", { mentionType }, services);
+			replies.push(...spies.replies.map((reply) => reply.text));
+			expect(spies.reactions).toHaveLength(0);
+		}
+	} finally {
+		weather.mockRestore();
+	}
+	expect(history).toHaveLength(turns.length);
+	expect(history.at(-1)?.join(" ")).toContain(turns[1][1]);
+	expect(replies).toEqual([outputs[0], outputs[4]]);
+	const saved = (await loadSensory(room)).messages;
+	expect(saved.filter((m) => m.role === "model").map((m) => m.content)).toEqual(
+		replies,
+	);
+	expect(saved.filter((m) => m.role === "user")).toHaveLength(turns.length);
 });
 
 test("a Telegram delivery failure never records an unsent bot reply", async () => {
@@ -475,61 +538,76 @@ test("a searched reply sends a notice first and keeps raw references out of sens
 	expect(refreshes).toBe(1);
 });
 
-test("a live group reply waits for fresh evidence and only saves the verified answer", async () => {
-	const id = ++chatId;
-	const { ctx, spies } = makeMockContext({ chatId: id, chatType: "group" });
-	const services = dependencies();
-	const quote = "Despegue en curso";
-	const answer = "Ya despegó, ¡qué emoción!";
-	const steps: string[] = [];
-	services.ongoingEvents = new OngoingEvents(
-		async () => null,
-		async (_system, _messages, operation) => {
-			steps.push(operation ?? "");
-			return operation === "ongoing-event-identification"
-				? JSON.stringify({
-						kind: "new",
-						query: "Lanzamiento Nave Azul en directo",
-					})
-				: JSON.stringify({ status: "live", quote, supported: true });
-		},
-	);
-	services.web = {
-		isEnabled: () => true,
-		context: async () => "Cached snapshot",
-		refreshHeadlines: async () => {},
-		search: async () => {
-			steps.push("search");
+test.each([true, false])(
+	"a live group turn with silent lookup respects the reply decision (answer: %s)",
+	async (respond) => {
+		const id = ++chatId;
+		const { ctx, spies } = makeMockContext({ chatId: id, chatType: "group" });
+		const services = dependencies();
+		const quote = "Despegue en curso";
+		const answer = "Ya despegó, ¡qué emoción!";
+		const steps: string[] = [];
+		services.ongoingEvents = new OngoingEvents(
+			async () => null,
+			async (_system, _messages, operation) => {
+				steps.push(operation ?? "");
+				return operation === "ongoing-event-identification"
+					? JSON.stringify({
+							kind: "new",
+							query: "Lanzamiento Nave Azul en directo",
+						})
+					: JSON.stringify({ status: "live", quote, supported: true });
+			},
+		);
+		services.web = {
+			isEnabled: () => true,
+			context: async () => "Cached snapshot",
+			refreshHeadlines: async () => {},
+			search: async () => {
+				steps.push("search");
+				expect(spies.replies).toHaveLength(0);
+				return JSON.stringify({
+					sources: [{ url: "https://example.org/mission", text: quote }],
+				});
+			},
+		};
+		services.generate = async (_system, history) => {
+			steps.push("generate");
+			expect(history.at(-1)?.content).toContain(quote);
 			expect(spies.replies).toHaveLength(0);
-			return JSON.stringify({
-				sources: [{ url: "https://example.org/mission", text: quote }],
-			});
-		},
-	};
-	services.generate = async (_system, history) => {
-		steps.push("generate");
-		expect(history.at(-1)?.content).toContain(quote);
-		expect(spies.replies).toHaveLength(0);
-		return answer;
-	};
-	await processConversation(
-		ctx,
-		"¿Salió ya la Nave Azul?",
-		"Ana",
-		{ mentionType: "reply" },
-		services,
-	);
-	expect(steps).toEqual([
-		"ongoing-event-identification",
-		"search",
-		"generate",
-		"ongoing-event-verification",
-	]);
-	expect(spies.replies.map((reply) => reply.text)).toEqual([answer]);
-	const history = (await loadSensory(id)).messages;
-	expect(history.at(-1)?.content).toBe(answer);
-	expect(JSON.stringify(history)).not.toContain(quote);
-});
+			return respond ? answer : "[SILENCE]";
+		};
+		await processConversation(
+			ctx,
+			"¿Salió ya la Nave Azul?",
+			"Ana",
+			{ mentionType: "reply" },
+			services,
+		);
+		if (!respond) {
+			expect(steps).toEqual([
+				"ongoing-event-identification",
+				"search",
+				"generate",
+			]);
+			expect(spies.replies).toHaveLength(0);
+			expect((await loadSensory(id)).messages.map((m) => m.role)).toEqual([
+				"user",
+			]);
+			return;
+		}
+		expect(steps).toEqual([
+			"ongoing-event-identification",
+			"search",
+			"generate",
+			"ongoing-event-verification",
+		]);
+		expect(spies.replies.map((reply) => reply.text)).toEqual([answer]);
+		const history = (await loadSensory(id)).messages;
+		expect(history.at(-1)?.content).toBe(answer);
+		expect(JSON.stringify(history)).not.toContain(quote);
+	},
+);
 
 test("an open group question can look up public information without personal memory or agenda actions", async () => {
 	const { ctx, spies } = makeMockContext({

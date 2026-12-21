@@ -8,6 +8,6 @@ export const mentionGroupName: PromptSection = {
 			? ` (${ctx.currentSpeaker.name})`
 			: "";
 		return `## Group addressee
-The latest speaker${speaker} is addressing you directly. Respond to what they said in your usual voice, even if they continued without repeating your name. If they just called your name, answer the clear, still-open question in the recent exchange, even if another member asked it. If there is no clear pending question, acknowledge the call briefly.`;
+The latest speaker${speaker} is addressing you directly. A call by itself can point back to a still-open question, even one another member asked. Check the recent exchange before deciding whether to answer. A call alone needs no acknowledgment.`;
 	},
 };

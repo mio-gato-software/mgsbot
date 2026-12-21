@@ -165,6 +165,8 @@ Check that `profile:show` reports the intended source and `Configured: yes`. Pro
 
 Edit `bot_rules.json` to set arrays of strings named `customInstructions`, `styleRules`, `relationshipRules`, `groupRules` and `newPersonRules`. Rules are read for each conversation. Use the profile for identity and the rules for behavior. [Adaptive traits and lasting preferences](docs/adaptive-personality.md) can be disabled separately with `ENABLE_ADAPTIVE_PERSONALITY=false` and `ENABLE_CHARACTER_PREFERENCES=false`.
 
+In character mode, group tags, direct replies and calls by name reach the model even when the best response is silence. The model uses the recent exchange and `groupRules` to decide whether to join, answer, react or decline. It can let a conversation end or ignore repeated pressure while still answering a short clarification. Remove any custom rule requiring an acknowledgment on every mention if you want this behavior. Private conversations omit `groupRules`.
+
 For character photos, add `base.png`, `base.jpg` or `base.jpeg` to the store. The normal schedule allows a weekly photo. In the owner's DM, `/allowphotorequest` grants one request and `/allowphotorequest group` targets the group. `FULL_ACCESS_MODE=true` enables unrestricted photo requests. A user can also ask for an edit to an attached photo or refer to a recent one.
 
 ### Configure sarcastic image reactions

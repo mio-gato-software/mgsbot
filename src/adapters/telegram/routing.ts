@@ -71,7 +71,7 @@ export function detectMentionType(
 	ctx: Context,
 	botId: number,
 ): "reply" | "tag" | "none" {
-	// Check if replied to the bot - always respond
+	// Route direct contact to the model even when it may choose silence.
 	if (ctx.message?.reply_to_message?.from?.id === botId) return "reply";
 
 	const text = ctx.message?.text ?? ctx.message?.caption ?? "";
@@ -80,7 +80,6 @@ export function detectMentionType(
 			? (ctx.message.entities ?? [])
 			: (ctx.message?.caption_entities ?? []);
 
-	// Check if @mentioned - always respond
 	for (const entity of entities) {
 		if (entity.type === "mention") {
 			const mention = text.slice(entity.offset, entity.offset + entity.length);

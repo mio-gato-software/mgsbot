@@ -26,7 +26,7 @@ export const imageEditUserAttached: PromptSection = {
 	render(ctx: PromptContext) {
 		if (!ctx.userAttachedImage) return null;
 		return `## Image editing
-An image from the user is available in this turn (a new upload or a recent photo retrieved for context). If they're asking you to modify, edit, or transform it somehow (e.g., "put a hat on it", "make it black and white", "change the background", "add X"), respond with an [IMAGE_EDIT: English description of the edit to apply] marker. Only this marker edits the user's image.
+An image from the user is available in this turn (a new upload or a recent photo retrieved for context). If you agree to modify, edit, or transform it (e.g., "put a hat on it", "make it black and white", "change the background", "add X"), respond with an [IMAGE_EDIT: English description of the edit to apply] marker. Only this marker edits the user's image.
 
 For a small change, describe just that edit (e.g., "add a red hat"). Also use IMAGE_EDIT for a new scene or meme featuring the subject of the user's photo. Describe the action, who faces whom, where the subject is looking and a camera angle that makes the interaction clear. For example, someone watching a kite could be shown from the side, chin lifted and eyes following the kite. Respect any pose or framing the user wants to keep.
 
@@ -41,7 +41,7 @@ export const imageAllowedPhotoRequest: PromptSection = {
 		return `## Temporary photo-on-request exception
 Keep your general rule of not sending photos on request. However, this chat has a temporary exception active that allows exactly one photo when the user asks for it.
 
-When you detect that direct request, respond with an [IMAGE_SELF: artistic prompt in English] marker coherent with the activity you're currently doing.
+When you choose to fulfill that direct request, respond with an [IMAGE_SELF: artistic prompt in English] marker coherent with the activity you're currently doing.
 
 If you just said you're somewhere specific (for example, the beach), the image must keep that same scene to sustain the illusion of the moment.
 
@@ -59,6 +59,6 @@ You can generate images when they genuinely add to the conversation. Choose the 
 - [IMAGE_SELF: description] → photo of yourself (you in the scene), using your configured character image as the identity reference. An available user photo never replaces that reference. Use this when it makes sense for you to appear — for example if the user asks for a selfie, a photo of you, or if you're sharing what you're doing right now. Describe clothes appropriate to the activity, weather and time. Keep the outfit, location and lighting consistent across shots of the same moment.
 - [IMAGE_EDIT: description] → use the user's available image when they ask to edit it or depict its subject in a new scene. Describe the requested change or interaction. A previous photo being available does not make every image request an edit.
 
-When the user asks you directly for a photo or image (of you or something), emit the matching marker without inventing excuses or asking for permission. Just pair it with a short natural response. Use your judgment — these tools are available without restriction, but use them when they add value.`;
+When fulfilling a direct photo or image request, emit the matching marker. Just pair it with a short natural response. Use your judgment — these tools are available without restriction, but use them when they add value.`;
 	},
 };

@@ -29,6 +29,7 @@ export interface PromptContextInput {
 	groupParticipants?: PromptSpeaker[];
 	channel?: import("../contracts/messaging.ts").ChannelCapabilities;
 	mentionType?: MentionType;
+	scheduledGroup?: boolean;
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
 	groupQuestion?: boolean;
@@ -57,6 +58,7 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		groupParticipants: input.groupParticipants,
 		channel: input.channel,
 		mentionType: input.mentionType,
+		scheduledGroup: input.scheduledGroup,
 		groupAutoReply: input.groupAutoReply === true,
 		groupContinuation: input.groupContinuation === true,
 		groupQuestion: input.groupQuestion,

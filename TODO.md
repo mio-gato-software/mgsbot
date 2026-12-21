@@ -9,6 +9,12 @@ Living document. Rules:
 
 ## Pending
 
+### Check group participation with live model replies
+
+- **Why** — Offline tests exercise the assembled prompt and delivery decisions. The local provider requests failed before returning usable model replies.
+- **What to do** — With a working chat provider and an isolated fictional character, replay a direct call after a closed exchange, repeated pressure after a refusal, a short clarification, and correct and incorrect challenges to a fact. Compare with a private conversation. Check whether silence, disagreement and corrections fit the context. Disable delivery and keep results private.
+- **Size** — Small. Added 2026-12-21.
+
 ### Verify visual reactions with a test Telegram account and OpenAI GIF access
 
 - **Why** — Offline tests cover the cooldown, API request formats, preview generation and delivery receipts. They cannot measure whether the model catches a visual joke or confirm GIF access for a particular account.

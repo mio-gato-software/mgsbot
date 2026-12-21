@@ -40,6 +40,7 @@ export interface PromptContext {
 	imageGenerationAvailable?: boolean;
 	channel?: import("../contracts/messaging.ts").ChannelCapabilities;
 	mentionType?: MentionType;
+	scheduledGroup?: boolean;
 	groupAutoReply: boolean;
 	groupContinuation: boolean;
 	groupQuestion?: boolean;

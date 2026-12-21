@@ -175,6 +175,7 @@ function characterPreferenceInput(
 	)
 		return undefined;
 	const config = loadConfig();
+	const rules = loadBotRules();
 	const recent = buffer.messages
 		.slice(-7, -1)
 		.flatMap<CharacterPreferenceTurn["recent"][number]>((message) => {
@@ -207,7 +208,7 @@ function characterPreferenceInput(
 		profile: {
 			name: config.botName,
 			personality: config.personality,
-			rules: loadBotRules(),
+			rules: ctx.group ? rules : { ...rules, groupRules: undefined },
 		},
 		recent,
 	};
@@ -530,6 +531,7 @@ export async function processConversation(
 				fallbackGenerate,
 				web: dependencies.web,
 				ongoingEvents: dependencies.ongoingEvents,
+				groupConversation: ctx.group && !isSimpleAssistantMode,
 				latestVisual:
 					incomingImage || options.imageDescription || options.mediaAttachment
 						? { speakerText: directUserText?.slice(0, 2000) ?? null }
