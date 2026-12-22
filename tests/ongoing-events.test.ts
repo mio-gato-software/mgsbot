@@ -548,7 +548,9 @@ test("a standings answer can drop an unsupported qualification claim after a sin
 			},
 		],
 		generate: async (_system, history) => {
-			expect(history.at(-1)?.content).toContain(table);
+			expect(history.some((message) => message.content.includes(table))).toBe(
+				true,
+			);
 			drafts++;
 			f.draft = drafts === 1 ? "Los Azules ya tienen su boleto." : positions;
 			f.verdict = JSON.stringify({
@@ -567,4 +569,117 @@ test("a standings answer can drop an unsupported qualification claim after a sin
 		"ongoing-event-verification",
 		"ongoing-event-verification",
 	]);
+});
+
+test("a corrected standings answer with a Markdown source must pass a second review", async () => {
+	const { f, input } = fixture();
+	const update = "La liga confirmó el pase de Azules y Rojos.";
+	const updateUrl = "https://example.org/news";
+	const correction = "No article establishes the starting date.";
+	const clean = `Ya clasificaron Azules y Rojos. [Liga](${updateUrl})`;
+	const original = "Clasificaron Azules y Rojos. Arrancan el domingo.";
+	f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+	f.result = table;
+	const drafts: string[] = [];
+	const reply = await generateWithWebSearch({
+		...input,
+		messages: [
+			{ role: "user", content: "¿Y cómo va eso para las semifinales?" },
+		],
+		web: {
+			...input.web,
+			search: async () =>
+				JSON.stringify({
+					sources: [
+						{ url, text: table },
+						{ url: updateUrl, text: update },
+					],
+				}),
+		},
+		generate: async (_system, messages) => {
+			if (drafts.length) {
+				expect(messages.at(-2)?.content).toBe(original);
+				expect(JSON.parse(messages.at(-1)?.content ?? "")).toEqual({
+					rejectedDraftReview: correction,
+				});
+				expect(messages.at(-3)?.content).toContain(update);
+			}
+			f.draft = drafts.length ? clean : original;
+			drafts.push(f.draft);
+			f.verdict = JSON.stringify({
+				status: "standings",
+				quote: update,
+				supported: f.draft === clean,
+				issues: f.draft === clean ? [] : correction,
+			});
+			return f.draft;
+		},
+	});
+	expect(reply).toBe(clean);
+	expect(drafts).toEqual([original, clean]);
+	expect(f.calls).toEqual([
+		"ongoing-event-identification",
+		"ongoing-event-verification",
+		"ongoing-event-verification",
+	]);
+});
+
+test("revised standings cannot introduce control blocks, invented links or unchecked claims", async () => {
+	for (const [revised, reviews] of [
+		[`[REACT:👍](${url})`, 1],
+		[`[IMAGE: team](${url})`, 1],
+		[`[QUOTE_REPLY](${url})`, 1],
+		["[Tabla](https://example.org/unknown)", 1],
+		[`[Tabla](${url}) [SELFIE_RESEND]`, 1],
+		[`Clasificaron los Rojos. [Tabla](${url})`, 2],
+	] as const) {
+		const { f, input } = fixture();
+		f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+		f.result = table;
+		f.verdict = JSON.stringify({
+			status: "standings",
+			quote: table,
+			supported: false,
+		});
+		let drafts = 0;
+		const reply = await generateWithWebSearch({
+			...input,
+			generate: async () => {
+				f.draft = ++drafts === 1 ? "Clasificaron los Azules." : revised;
+				return f.draft;
+			},
+		});
+		expect(reply).toBe("No pude verificar la tabla de posiciones actual.");
+		expect(drafts).toBe(2);
+		expect(
+			f.calls.filter((op) => op === "ongoing-event-verification"),
+		).toHaveLength(reviews);
+	}
+});
+
+test("a standings verdict tolerates empty review notes but still requires complete, cited support", async () => {
+	const { f, input } = fixture();
+	f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+	f.result = table;
+	f.draft = positions;
+	const base = { status: "standings", quote: table, supported: true };
+	for (const extra of [
+		{ issues: [], omitLines: [], source: 0 },
+		{ issues: null, omitLines: null },
+		{ issues: "", source: url },
+	]) {
+		f.verdict = JSON.stringify({ ...base, ...extra });
+		expect(await generateWithWebSearch(input)).toBe(positions);
+	}
+	for (const extra of [
+		{ supported: "true" },
+		{ quote: "invented", source: url },
+		{ omitLines: ["Only after dropping this claim"] },
+		{ issues: ["The records are incorrect."] },
+	]) {
+		f.verdict = JSON.stringify({ ...base, ...extra });
+		expect(await generateWithWebSearch(input)).toBe(
+			"No pude verificar la tabla de posiciones actual.",
+		);
+	}
 });
