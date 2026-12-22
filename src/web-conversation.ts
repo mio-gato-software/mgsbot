@@ -1,11 +1,7 @@
 import type { generateResponse } from "./ai/core.ts";
 import { withUsageContext } from "./ai/provider-usage.ts";
 import { log } from "./logger.ts";
-import {
-	ONGOING_INSTRUCTIONS,
-	type OngoingEvents,
-	type VisualTurn,
-} from "./ongoing-events.ts";
+import type { OngoingEvents, VisualTurn } from "./ongoing-events.ts";
 import {
 	abortable,
 	CHAT_TIMEOUT_MS,
@@ -395,7 +391,7 @@ export async function generateWithWebSearch(
 			(plugins.length ? PLUGIN_INSTRUCTIONS : "") +
 			registry.instructions() +
 			LOOKUP_INSTRUCTIONS +
-			(event ? ONGOING_INSTRUCTIONS : deliveryInstructions);
+			(event?.instructions ?? deliveryInstructions);
 
 		// A one-step chat can pay for a write it never reuses. Evaluate separately.
 		if (process.env.OPENAI_LOOKUP_PROMPT_CACHE === "true")
