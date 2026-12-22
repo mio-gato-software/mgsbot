@@ -635,7 +635,10 @@ test.each([
 		const client = getOpenAIClient();
 		const decisions = spyOn(client.decisions, "create").mockResolvedValue({
 			status: "completed",
-			answers: [{ name: "participation", type: "choice", choice, confidence }],
+			answers: [
+				{ name: "participation", type: "choice", choice, confidence },
+				{ name: "named", type: "predicate", probability: 0.02 },
+			],
 		} as unknown as Awaited<ReturnType<typeof client.decisions.create>>);
 		const confirmation = spyOn(client.responses, "create").mockResolvedValue({
 			status: "completed",

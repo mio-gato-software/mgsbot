@@ -241,128 +241,50 @@ test("model can chain plugin and weather without search, with one notice and no 
 	expect(notices).toEqual(["Un momento."]);
 	expect(requests).toHaveLength(1);
 });
-test("live event review checks fresh structured fields with search disabled", async () => {
+test("a live question uses the matching plugin first and delivers the reply as written", async () => {
+	const operations: (string | undefined)[] = [];
 	const ongoingEvents = new OngoingEvents(
 		async () => ({
 			answers: { event: { type: "choice", choice: "identify", confidence: 1 } },
 		}),
-		async (_system, messages, operation) => {
-			if (operation === "ongoing-event-identification")
-				return JSON.stringify({ kind: "new", query: "Train A departure" });
-			expect(JSON.parse(messages[0]?.content ?? "").sources[0].data).toEqual(
-				response,
-			);
-			return JSON.stringify({
-				status: "ended",
-				quote: [{ source: 0, path: ["status"], value: response.status }],
-				supported: true,
-			});
+		async (_system, _messages, operation) => {
+			operations.push(operation);
+			return JSON.stringify({ kind: "new", query: "Train A departure" });
 		},
 	);
-	const run = () =>
-		generateWithWebSearch({
-			...chat,
-			plugins: tools,
-			ongoingEvents,
-			selectTool: (list, query) =>
-				selectPublicTool(list, query, async () => call()),
-			generate: async () => "Verificado.",
-		});
-	expect(await run()).toBe("Verificado.");
-	reply = () => Response.json({ ...response, stale: true });
-	expect(await run()).not.toBe("Verificado.");
-	expect(requests).toHaveLength(2);
+	const draft = "Salió a las 10:00. ¡Qué puntual!";
+	const answer = await generateWithWebSearch({
+		...chat,
+		plugins: tools,
+		ongoingEvents,
+		selectTool: (list, query) =>
+			selectPublicTool(list, query, async () => call()),
+		generate: async (_system, messages) => {
+			expect(messages.at(-1)?.content).toContain("departed at 10:00");
+			return draft;
+		},
+	});
+	expect(answer).toBe(draft);
+	expect(requests).toHaveLength(1);
+	expect(operations).toEqual(["ongoing-event-identification"]);
 });
-test("live roundups verify individual records without reproducing a whole JSON response", async () => {
-	const services = ["North", "East", "West"].map((line, index) => ({
-		line,
-		status: "running",
-		delay: index,
-		details: "x".repeat(210),
-	}));
-	reply = () => Response.json({ stale: false, services });
-	const records = services.map(({ status }, index) => ({
-		source: 0,
-		path: ["services", index, "status"],
-		value: status,
-	}));
-	const delay = { source: 0, path: ["services", 0, "delay"], value: 0 };
-	const draft = "The three lines are running. North is on time.";
-	const run = async (
-		quote: unknown,
-		supported = true,
-		omitLines?: string[],
-		answer = draft,
-	) =>
-		generateWithWebSearch({
-			...chat,
-			plugins: tools,
-			ongoingEvents: new OngoingEvents(
-				async () => ({
-					answers: {
-						event: { type: "choice", choice: "identify", confidence: 1 },
-					},
-				}),
-				async (_system, messages, operation) => {
-					if (operation === "ongoing-event-identification")
-						return JSON.stringify({
-							kind: "new",
-							query: "Current train service",
-						});
-					const review = JSON.parse(messages[0]?.content ?? "");
-					expect(review.sources[0].data.services).toEqual(services);
-					expect(review.pluginContext).toHaveLength(1);
-					expect(review.pluginContext[0]).toContain("Provide station times.");
-					expect(JSON.stringify(review)).not.toContain(secret);
-					expect(review.sources[0].text).toBeUndefined();
-					return JSON.stringify({
-						status: "live",
-						supported,
-						quote,
-						omitLines,
-					});
-				},
-			),
-			selectTool: (list, query) =>
-				selectPublicTool(list, query, async () => call()),
-			generate: async () => answer,
-		});
-	expect(await run([...records, delay])).toBe(draft);
-	const aside = "That must be a record!";
-	const annotated = [draft, aside].join("\n");
-	expect(await run(records, true, [aside], annotated)).toBe(draft);
-	for (const answer of [
-		await run(records, false, [aside], annotated),
-		await run(records, true, ["a record!"], annotated),
-		await run(records, true, [aside], [annotated, aside].join("\n")),
-		await run(records, true, [draft]),
-		await run(records, true, [aside], `[REACT:👍]\n${annotated}`),
-	])
-		expect(answer).toBe("No pude confirmar la última actualización.");
-	const fromWrapper = { ...delay, path: ["data", ...delay.path] };
-	expect(await run([...records, fromWrapper])).toBe(draft);
-	for (const invalid of [
-		{ ...fromWrapper, value: 1 },
-		{ ...delay, path: ["data", "data", ...delay.path] },
-		{ ...delay, value: "0" },
-		{ ...delay, value: 2 },
-		{ ...delay, source: 1 },
-		{ ...delay, path: ["services", 3, "delay"] },
-		{ ...delay, path: ["services", "length"], value: 3 },
-		{ ...delay, path: ["services", 0, "line", "length"], value: 5 },
-	])
-		expect(await run([...records, invalid])).not.toBe(draft);
-	expect(await run([])).not.toBe(draft);
-	expect(await run("running")).not.toBe(draft);
-	expect(await run(records, false)).not.toBe(draft);
-	reply = () =>
-		Response.json({
-			stale: false,
-			services,
-			data: { services: [{ delay: 4 }] },
-		});
-	expect(await run([fromWrapper])).not.toBe(draft);
-	expect(await run([{ ...fromWrapper, value: 4 }])).toBe(draft);
+
+test("a live question no plugin covers still reaches the reply model", async () => {
+	const ongoingEvents = new OngoingEvents(
+		async () => ({
+			answers: { event: { type: "choice", choice: "identify", confidence: 1 } },
+		}),
+		async () => JSON.stringify({ kind: "new", query: "Harbor festival" }),
+	);
+	const answer = await generateWithWebSearch({
+		...chat,
+		plugins: tools,
+		ongoingEvents,
+		selectTool: async () => undefined,
+		generate: async () => "No encontré el programa del festival.",
+	});
+	expect(answer).toBe("No encontré el programa del festival.");
+	expect(requests).toHaveLength(0);
 });
 
 const now = Date.parse("2026-12-16T14:30:00Z");
@@ -468,24 +390,16 @@ test("scheduled sources retain explicit domains and fall back when selection fai
 	expect(searches).toEqual(["Train A departure"]);
 });
 
-test("a stale automatic lookup can fall back to verified web evidence", async () => {
+test("a stale automatic lookup falls back to fresh web evidence", async () => {
 	reply = () => Response.json({ stale: true, status: "old result" });
 	const ongoingEvents = new OngoingEvents(
 		async () => ({
 			answers: { event: { type: "choice", choice: "identify", confidence: 1 } },
 		}),
-		async (_system, messages, operation) => {
+		async (_system, _messages, operation) => {
 			if (operation === "ongoing-event-identification")
 				return JSON.stringify({ kind: "new", query: "Train A departure" });
-			const review = JSON.parse(messages[0]?.content ?? "");
-			expect(review.sources).toHaveLength(1);
-			expect(review.sources[0].text).toBe("fresh bulletin");
-			expect(review.pluginContext).toBeUndefined();
-			return JSON.stringify({
-				status: "ended",
-				quote: "fresh bulletin",
-				supported: true,
-			});
+			throw new Error(`Unexpected ${operation}`);
 		},
 	);
 	const answer = await generateWithWebSearch({
@@ -504,7 +418,11 @@ test("a stale automatic lookup can fall back to verified web evidence", async ()
 		},
 		selectTool: (list, query) =>
 			selectPublicTool(list, query, async () => call()),
-		generate: async () => "Confirmed.",
+		generate: async (_system, messages) => {
+			expect(messages.at(-1)?.content).toContain("fresh bulletin");
+			expect(JSON.stringify(messages)).not.toContain("old result");
+			return "Confirmed.";
+		},
 	});
 	expect(answer).toBe("Confirmed.");
 	expect(requests).toHaveLength(1);
@@ -617,43 +535,3 @@ test("plugin context never authorizes an unsafe live query", async () => {
 	expect(answer).toBe("¿A qué evento te refieres?");
 	expect(requests).toEqual([]);
 });
-
-test.each([true, false])(
-	"a rejected structured result can be redrafted once with the same evidence and must pass review (%s)",
-	async (acceptRepair) => {
-		const clean = "Train A departed.";
-		const drafts = ["Train A departed ahead of schedule.", clean];
-		const reviewed: string[] = [];
-		const ongoingEvents = new OngoingEvents(
-			async () => ({
-				answers: {
-					event: { type: "choice", choice: "identify", confidence: 1 },
-				},
-			}),
-			async (_system, messages, operation) => {
-				if (operation === "ongoing-event-identification")
-					return JSON.stringify({ kind: "new", query: "Train A departure" });
-				const data = JSON.parse(messages[0]?.content ?? "");
-				reviewed.push(data.draft);
-				return JSON.stringify({
-					status: "ended",
-					quote: [{ source: 0, path: ["status"], value: response.status }],
-					supported: acceptRepair && data.draft === clean,
-				});
-			},
-		);
-		const answer = await generateWithWebSearch({
-			...chat,
-			plugins: tools,
-			ongoingEvents,
-			selectTool: (list, query) =>
-				selectPublicTool(list, query, async () => call()),
-			generate: async () => drafts.shift() ?? "",
-		});
-		expect(reviewed).toEqual(["Train A departed ahead of schedule.", clean]);
-		expect(requests).toHaveLength(1);
-		expect(answer).toBe(
-			acceptRepair ? clean : "No pude confirmar la última actualización.",
-		);
-	},
-);
