@@ -197,6 +197,7 @@ test("a vague or unsafe event never sends private data to a search engine", asyn
 	for (const action of [
 		{ kind: "unclear" },
 		{ kind: "new", query: "person@example.com" },
+		{ kind: "standings", query: "person@example.com" },
 	]) {
 		const { f, input } = fixture();
 		f.action = JSON.stringify(action);
@@ -438,4 +439,132 @@ test("the outcome of a particular event gets a focused query and retires live tr
 	f.decision = choice("ordinary");
 	await ask("Gracias");
 	expect(f.contexts.at(-1)?.activeEvent).toBeUndefined();
+});
+
+const standingsQuery =
+	"Liga del Río 2026 posiciones clasificación semifinal 13 diciembre";
+const table = "Liga del Río, 13 diciembre 2026: Azules 27-19, Rojos 26-20.";
+const positions =
+	"Al 13 de diciembre, Azules va primero y Rojos segundo. No pude confirmar quién aseguró el pase.";
+
+test("standings and retries use fresh rankings without replacing the active game", async () => {
+	const { f, input, ask } = fixture();
+	await generateWithWebSearch(input);
+	f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+	f.result = table;
+	f.draft = positions;
+	f.verdict = JSON.stringify({
+		status: "standings",
+		supported: true,
+		quote: table,
+	});
+	const messages = [
+		{
+			role: "assistant" as const,
+			content: "[Foto] Reporte de la Liga del Río.",
+		},
+		{ role: "user" as const, content: "¿Cómo van para el todos contra todos?" },
+	];
+	for (const followUp of [
+		"",
+		"¿Puedes volver a intentarlo?",
+		"Me refería a quiénes están en posición de pasar a semifinales.",
+	]) {
+		if (followUp)
+			messages.push(
+				{ role: "assistant", content: unavailable },
+				{ role: "user", content: followUp },
+			);
+		f.calls.length = 0;
+		const answer = await generateWithWebSearch({
+			...input,
+			messages,
+			web: {
+				...input.web,
+				search: async (_id, request, mode) => {
+					expect(mode).toBe("no-store");
+					expect(request.query).toBe(standingsQuery);
+					return input.web.search();
+				},
+			},
+			generate: async (system, history) => {
+				expect(system).toContain("CURRENT STANDINGS");
+				expect(system).not.toContain("ONGOING PUBLIC EVENT");
+				expect(history.at(-1)?.content).toContain(table);
+				return positions;
+			},
+		});
+		expect(answer).toBe(positions);
+		expect(f.contexts.at(-1)?.conversation).toEqual(messages);
+		expect(f.calls).toEqual([
+			"ongoing-event-identification",
+			"search",
+			"ongoing-event-verification",
+		]);
+	}
+	f.decision = choice("ordinary");
+	await ask("Gracias");
+	expect(f.contexts.at(-1)?.activeEvent).toBe(query);
+	expect(f.contexts.at(-1)?.priorReports).toEqual([
+		"Con ese 3-2 todavía falta mucho.",
+	]);
+});
+
+test("a rank is not proof of qualification and a standings verdict cannot verify a live score", async () => {
+	const { f, input } = fixture();
+	f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+	f.result = table;
+	for (const verdict of [
+		{ status: "live", quote: table, supported: true },
+		{ status: "standings", quote: "Pase confirmado", supported: true },
+		{ status: "standings", quote: table, supported: false },
+	]) {
+		f.verdict = JSON.stringify(verdict);
+		f.draft = "Los Azules ya clasificaron.";
+		expect(await generateWithWebSearch(input)).toBe(
+			"No pude verificar la tabla de posiciones actual.",
+		);
+	}
+	f.action = JSON.stringify({ kind: "new", query });
+	f.verdict = JSON.stringify({
+		status: "standings",
+		quote: table,
+		supported: true,
+	});
+	expect(await generateWithWebSearch(input)).toBe(unavailable);
+});
+
+test("a standings answer can drop an unsupported qualification claim after a single review", async () => {
+	const { f, input } = fixture();
+	f.action = JSON.stringify({ kind: "standings", query: standingsQuery });
+	f.result = table;
+	let drafts = 0;
+	const answer = await generateWithWebSearch({
+		...input,
+		messages: [
+			{
+				role: "user",
+				content: "¿Cómo pinta el panorama para la próxima ronda?",
+			},
+		],
+		generate: async (_system, history) => {
+			expect(history.at(-1)?.content).toContain(table);
+			drafts++;
+			f.draft = drafts === 1 ? "Los Azules ya tienen su boleto." : positions;
+			f.verdict = JSON.stringify({
+				status: "standings",
+				quote: table,
+				supported: drafts === 2,
+			});
+			return f.draft;
+		},
+	});
+	expect(answer).toBe(positions);
+	expect(drafts).toBe(2);
+	expect(f.calls).toEqual([
+		"ongoing-event-identification",
+		"search",
+		"ongoing-event-verification",
+		"ongoing-event-verification",
+	]);
 });

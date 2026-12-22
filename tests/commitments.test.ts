@@ -1091,6 +1091,11 @@ test("chat conversation delivers the scheduled report image directly and resumes
 						request.messageId === 102
 							? plan([], { run: { taskId: task.id, evidence: request.text } })
 							: plan([]),
+					reviewDraft: async ({ latestMessage }) => ({
+						kind: "run",
+						taskId: task.id,
+						evidence: latestMessage,
+					}),
 				},
 				execution,
 			)) as typeof handleCommitmentRequest,
@@ -1885,5 +1890,65 @@ test("readability edits preserve a saved exact portrait size and accept a new ex
 			},
 			nextRunAt: task.nextRunAt,
 		});
+	}
+});
+
+test("retrying a failed answer about a report does not claim the saved report", async () => {
+	await store.apply(input, plan([action()]));
+	const [task] = (await store.read()).tasks;
+	if (!task) throw Error("Missing report");
+	const failure = "No logré verificar los datos.";
+	const recentConversation = [
+		{ role: "model", text: "[Foto] Tabla de la liga", reportTaskId: task.id },
+		{
+			role: "user",
+			userId: input.userId,
+			text: "¿Quién anda cerca de pasar de ronda?",
+		},
+		{ role: "model", text: failure },
+	];
+	const before = await store.read();
+	for (const [i, text] of [
+		"Prueba una vez más.",
+		"Dale, a ver si ahora sí.",
+	].entries()) {
+		let reviewed = false;
+		const result = await handleCommitmentRequest(
+			{
+				...input,
+				messageId: 2 + i,
+				text,
+				recentConversation,
+				replyContext: { text: failure, isBot: true },
+			},
+			{
+				store,
+				now: () => now,
+				interpret: async () =>
+					plan([], { run: { taskId: task.id, evidence: text } }),
+				reviewDraft: async (context, draft) => {
+					expect(context.latestMessage).toBe(text);
+					expect(context.recentConversation).toEqual(recentConversation);
+					expect(context.replyContext?.text).toBe(failure);
+					expect(draft).toBeUndefined();
+					reviewed = true;
+					return { kind: "independent" };
+				},
+			},
+			{
+				onReportReview: () => {
+					throw Error("Already reviewed");
+				},
+				reply: () => {
+					throw Error("Unexpected agenda reply");
+				},
+				run: async () => {
+					throw Error("Unexpected report");
+				},
+			},
+		);
+		expect(reviewed).toBe(true);
+		expect(result).toContain("Answer the conversational request");
+		expect(await store.read()).toEqual(before);
 	}
 });
