@@ -683,3 +683,88 @@ test("a standings verdict tolerates empty review notes but still requires comple
 		);
 	}
 });
+
+test("a delayed retry can recover only independently verified standings after two rejected drafts", async () => {
+	const summary = "Azules y Rojos clasificaron a la semifinal.";
+	const secondUrl = "https://example.org/qualification";
+	const news =
+		"La Liga del Río confirmó a Azules y Rojos como semifinalistas el 13 de diciembre.";
+	const unavailableTable = "No pude verificar la tabla de posiciones actual.";
+	const messages = [
+		{
+			role: "user" as const,
+			content: "¿Cómo están para pasar de ronda en la Liga del Río?",
+		},
+		{ role: "assistant" as const, content: unavailableTable },
+		{
+			role: "user" as const,
+			content: "[~2 hours passed with no chat activity]",
+		},
+		{ role: "user" as const, content: "Dale otra oportunidad, Alba." },
+	];
+	for (const [candidate, approved, citation, expectedChecks, expected] of [
+		[summary, true, news, 1, `${summary}\n\n${secondUrl}`],
+		[summary, false, news, 1, unavailableTable],
+		[summary, true, table, 1, unavailableTable],
+		[summary, true, "", 1, unavailableTable],
+		["[REACT:👍]", true, news, 0, unavailableTable],
+		["https://example.org/fabricated", true, news, 0, unavailableTable],
+		[undefined, true, news, 0, unavailableTable],
+	] as const) {
+		const { input } = fixture();
+		const checks: Record<string, unknown>[] = [];
+		let reviews = 0;
+		const events = new OngoingEvents(
+			async () => choice("identify"),
+			async (instructions, history, operation) => {
+				const data = JSON.parse(history[0]?.content ?? "");
+				if (operation === "ongoing-event-identification") {
+					expect(data.conversation).toEqual(messages);
+					return JSON.stringify({ kind: "standings", query: standingsQuery });
+				}
+				if (operation === "standings-summary-verification") {
+					checks.push(data);
+					return JSON.stringify({ supported: approved, quote: citation });
+				}
+				reviews++;
+				expect(instructions.includes('"summary"')).toBe(reviews === 2);
+				return JSON.stringify({
+					status: "standings",
+					supported: false,
+					quote: news,
+					issues: "Unverified prize",
+					summary: candidate,
+				});
+			},
+		);
+		let drafts = 0;
+		const reply = await generateWithWebSearch({
+			...input,
+			messages,
+			ongoingEvents: events,
+			web: {
+				...input.web,
+				search: async () =>
+					JSON.stringify({
+						sources: [
+							{ url, text: table },
+							{ url: secondUrl, text: news },
+						],
+					}),
+			},
+			generate: async () =>
+				++drafts === 1
+					? "Azules y Rojos ganaron un premio."
+					: "Azules y Rojos recibirán un trofeo.",
+		});
+		expect(reply).toBe(expected);
+		expect(drafts).toBe(2);
+		expect(reviews).toBe(2);
+		expect(checks).toHaveLength(expectedChecks);
+		if (expectedChecks) {
+			expect(checks[0]).toMatchObject({ sourceIndex: 1, summary });
+			expect(checks[0]).not.toHaveProperty("draft");
+			expect(JSON.stringify(checks)).not.toContain("Unverified prize");
+		}
+	}
+});
