@@ -551,12 +551,10 @@ test.each([true, false])(
 			async () => null,
 			async (_system, _messages, operation) => {
 				steps.push(operation ?? "");
-				return operation === "ongoing-event-identification"
-					? JSON.stringify({
-							kind: "new",
-							query: "Lanzamiento Nave Azul en directo",
-						})
-					: JSON.stringify({ status: "live", quote, supported: true });
+				return JSON.stringify({
+					kind: "new",
+					query: "Lanzamiento Nave Azul en directo",
+				});
 			},
 		);
 		services.web = {
@@ -584,24 +582,18 @@ test.each([true, false])(
 			{ mentionType: "reply" },
 			services,
 		);
+		expect(steps).toEqual([
+			"ongoing-event-identification",
+			"search",
+			"generate",
+		]);
 		if (!respond) {
-			expect(steps).toEqual([
-				"ongoing-event-identification",
-				"search",
-				"generate",
-			]);
 			expect(spies.replies).toHaveLength(0);
 			expect((await loadSensory(id)).messages.map((m) => m.role)).toEqual([
 				"user",
 			]);
 			return;
 		}
-		expect(steps).toEqual([
-			"ongoing-event-identification",
-			"search",
-			"generate",
-			"ongoing-event-verification",
-		]);
 		expect(spies.replies.map((reply) => reply.text)).toEqual([answer]);
 		const history = (await loadSensory(id)).messages;
 		expect(history.at(-1)?.content).toBe(answer);

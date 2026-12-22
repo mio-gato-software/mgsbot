@@ -68,6 +68,9 @@ function groupAnswer(
 		},
 	};
 }
+function namedAnswer(probability: number) {
+	return { name: "named", type: "predicate", probability };
+}
 function mockFetch(
 	implementation: (
 		url: string | URL | Request,
@@ -91,8 +94,13 @@ function mockFetch(
 	decisionsSpy = spyOn(
 		getOpenAIClient().decisions,
 		"create",
-	).mockImplementation((async (...args: Parameters<DecisionsCreate>) =>
-		decide(...args)) as unknown as DecisionsCreate);
+	).mockImplementation((async (...args: Parameters<DecisionsCreate>) => {
+		const result = decide(...args) as { answers?: { name: string }[] };
+		const asksForName = args[0].questions.some(({ name }) => name === "named");
+		if (!asksForName || !result?.answers) return result;
+		if (result.answers.some(({ name }) => name === "named")) return result;
+		return { ...result, answers: [...result.answers, namedAnswer(0.02)] };
+	}) as unknown as DecisionsCreate);
 	fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
 		Object.assign(implementation, { preconnect: globalThis.fetch.preconnect }),
 	);
@@ -517,6 +525,7 @@ test.each(["default", "openai-decisions"] as const)(
 						expect.objectContaining({ value: "direct" }),
 					]),
 				}),
+				expect.objectContaining({ name: "named", type: "predicate" }),
 			],
 		});
 		expect(options).toMatchObject({
@@ -674,6 +683,44 @@ test.each([
 		).toEqual({ addressing, action, confidence });
 		expect(decisionsSpy).toHaveBeenCalledTimes(1);
 		expect(legacySpy).toHaveBeenCalledTimes(1);
+	},
+);
+
+test.each([
+	["silence", 0.97, "bot", "direct", "direct", "respond"],
+	["spontaneous", 0.97, "bot", "direct", "direct", "respond"],
+	["silence", 0.97, "participant", "silence", "ambient", "silence"],
+	["silence", 0.04, undefined, undefined, "ambient", "silence"],
+] as const)(
+	"a confident %s with call probability %s gets a second opinion only when the bot is named (%s)",
+	async (choice, named, audience, confirmed, addressing, action) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(
+			async () =>
+				Response.json({
+					status: "completed",
+					output_text: JSON.stringify({ audience, addressing: confirmed }),
+				}),
+			() => ({
+				answers: [
+					decisionChoice("participation", choice, 0.75),
+					namedAnswer(named),
+				],
+			}),
+		);
+		expect(
+			await classifyGroupSocialIntent({
+				...input,
+				mode: "message",
+				currentMessage:
+					"DemoBot en caso de empate entre Azules y Rojos cómo se define el segundo lugar",
+				recentMessages: [
+					{ role: "user", name: "Luis", content: "Vi la tabla.", timestamp: 0 },
+				],
+			}),
+		).toEqual({ addressing, action, confidence: 0.75 });
+		expect(decisionsSpy).toHaveBeenCalledTimes(1);
+		expect(legacySpy).toHaveBeenCalledTimes(audience ? 1 : 0);
 	},
 );
 
