@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { Bot, Context } from "grammy";
+import { Bot, Context, HttpError } from "grammy";
 import {
 	telegramBacklog,
 	telegramBurstKey,
@@ -711,4 +711,38 @@ test("a process exit after admission only replays untouched updates", async () =
 	} finally {
 		reopened.close();
 	}
+});
+
+test("a failed poll logs a short reason and never exposes the bot token", async () => {
+	const token = "123456:synthetic-secret-token";
+	const { botInfo } = botFixture();
+	// Port 1 refuses connections, so the real client builds a genuine network error.
+	const bot = new Bot(token, {
+		botInfo,
+		client: { apiRoot: "http://127.0.0.1:1" },
+	});
+	const health = new RuntimeHealth();
+	const output: string[] = [];
+	const capture = (...args: unknown[]) => {
+		output.push(args.map((arg) => Bun.inspect(arg)).join(" "));
+	};
+	const spies = (["log", "warn", "error"] as const).map((level) =>
+		spyOn(console, level).mockImplementation(capture),
+	);
+	registerUpdateProcessing(bot, health);
+	const runner = startBotRunner(bot, health);
+	try {
+		while (!output.some((line) => line.includes("fetch"))) await Bun.sleep(5);
+		await Bun.sleep(5);
+		const failure = await bot.api.getMe().catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(HttpError);
+		expect(Bun.inspect(failure, { depth: 10 })).not.toContain(token);
+	} finally {
+		await runner.stop();
+		for (const spy of spies) spy.mockRestore();
+	}
+	expect(output.join("\n")).not.toContain(token);
+	expect(output).toContain(
+		'"[polling] Could not fetch updates:" "HttpError / ECONNREFUSED"',
+	);
 });
