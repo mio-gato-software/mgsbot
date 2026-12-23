@@ -742,7 +742,8 @@ test("a failed poll logs a short reason and never exposes the bot token", async 
 		for (const spy of spies) spy.mockRestore();
 	}
 	expect(output.join("\n")).not.toContain(token);
-	expect(output).toContain(
-		'"[polling] Could not fetch updates:" "HttpError / ECONNREFUSED"',
+	// Bun versions name a refused connection differently, so only the shape is fixed.
+	expect(output[0]).toMatch(
+		/^"\[polling\] Could not fetch updates:" "HttpError( \/ [A-Z_]+)?"$/,
 	);
 });
