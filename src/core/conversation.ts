@@ -122,7 +122,10 @@ export interface ConversationDependencies {
 	ongoingEvents?: OngoingEvents;
 	weather: ConversationWeatherContext;
 	commitments: typeof handleCommitmentRequest;
-	scheduled: (task: ScheduledTask) => Promise<ScheduledMessage | string>;
+	scheduled: (
+		task: ScheduledTask,
+		correction?: string,
+	) => Promise<ScheduledMessage | string>;
 	behaviors?: typeof checkAndSendTaskBehaviors;
 	characterPreferenceTurn?: typeof resolveCharacterPreferenceTurn;
 }
@@ -151,7 +154,8 @@ export const defaultConversationDependencies: ConversationDependencies = {
 	ongoingEvents: new OngoingEvents(),
 	weather: weatherService,
 	commitments: handleCommitmentRequest,
-	scheduled: generateScheduledDelivery,
+	scheduled: (task, correction) =>
+		generateScheduledDelivery(task, undefined, correction),
 	behaviors: checkAndSendTaskBehaviors,
 };
 
@@ -487,6 +491,11 @@ export async function processConversation(
 					? "\nYou are catching up on delayed group messages. Write one short, natural text reply weaving together the main points addressed to you. Prioritize what still matters now, including the latest call. Keep speakers distinct. Avoid a list, a turn-by-turn recap, or speculation about why you were away. Ignore exchanges between other people. If nothing needs an answer, return [SILENCE]. No actions were taken. Ask for a fresh individual request if someone still wants a task or preference changed."
 					: "") +
 				(reactionRule ? imageReactionPrompt(reactionRule) : "") +
+				(shouldGenImage ||
+				allowPhotoRequest ||
+				(canGenerateImages && userImagePath)
+					? ""
+					: "\nApart from a selfie resend or image reaction offered in these instructions, this reply cannot create, edit, correct or resend a requested image or report. Never say or imply that one is attached, ready or on its way, including when apologizing for an earlier one. Answer in words with what you can actually say now.") +
 				"\nNever state or imply a changing fact about an ongoing public event, even in an opinion, without fresh verification this turn. If the answer requires a live fact you cannot verify, say so. A playful response to a fictional scene needs no factual claim or verification disclaimer." +
 				(commitmentContext ||
 					"\nNo scheduling result is available for this turn. Do not promise to check an event or send something later.") +

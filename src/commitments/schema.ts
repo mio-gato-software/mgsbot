@@ -166,11 +166,16 @@ export const actionSchema = z.discriminatedUnion("type", [
 		evidence: text,
 	}),
 ]);
+/** Absent, null and empty all mean that the report was requested unchanged. */
+export const correctionSchema = z.string().trim().max(600).nullish();
+
 export const interpretationSchema = z.object({
 	actions: z.array(actionSchema).max(8),
 	principleRefusal: z.string().trim().min(1).max(400).optional(),
 	needsVisualDescription: z.boolean().optional(),
-	run: z.object({ taskId: id, evidence: text }).optional(),
+	run: z
+		.object({ taskId: id, evidence: text, correction: correctionSchema })
+		.optional(),
 	clarification: z.string().max(400).optional(),
 	discardPending: z.boolean().default(false),
 	needsWrittenConfirmation: z.boolean().default(false),

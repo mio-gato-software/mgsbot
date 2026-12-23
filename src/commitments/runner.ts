@@ -41,6 +41,10 @@ import {
 import { deliverScheduledMessage, type ScheduledMessage } from "./delivery.ts";
 import { generateScheduledImage } from "./image.ts";
 import { renewalChoices, runRenewalNotices } from "./renewal.ts";
+import {
+	reviewReportCorrection,
+	taskWithCorrection,
+} from "./report-correction.ts";
 import { allowedCommitmentChat, commitmentsEnabled } from "./requests.ts";
 import { MAX_SCHEDULED_REPORT_CHARS, type ScheduledTask } from "./schema.ts";
 import { searchWithPreferences } from "./search.ts";
@@ -211,6 +215,7 @@ export const scheduledGenerationServices = {
 		),
 	review: reviewScheduledReport,
 	repair: repairScheduledReport,
+	reviewCorrection: reviewReportCorrection,
 	planImage: (task: ScheduledTask, store: CommitmentStore) =>
 		store.resolveReportImage(task),
 	image: generateScheduledImage,
@@ -274,7 +279,11 @@ async function initialEvidence(
 async function generateScheduledReport(
 	task: ScheduledTask,
 	services = scheduledGenerationServices,
-): Promise<{ text: string; observation: BehaviorObservation }> {
+): Promise<{
+	text: string;
+	observation: BehaviorObservation;
+	research: string[];
+}> {
 	if (task.kind === "research" && !task.searchQuery)
 		throw new Error("Missing public search query");
 	const now = services.now();
@@ -401,6 +410,7 @@ async function generateScheduledReport(
 		);
 	return {
 		text: clean,
+		research: observations,
 		observation: {
 			evidence: [...behaviorSources],
 			persona: base + preferences,
@@ -446,6 +456,7 @@ export async function observeScheduledEvent(
 export async function generateScheduledDelivery(
 	task: ScheduledTask,
 	services = scheduledGenerationServices,
+	correction?: string,
 ): Promise<ScheduledMessage> {
 	if (task.kind === "event_watch")
 		throw new Error("An event watch does not produce a report");
@@ -453,10 +464,22 @@ export async function generateScheduledDelivery(
 		task.reportImage === undefined
 			? await services.planImage(task, services.store)
 			: task.reportImage;
-	const { text, observation } = await generateScheduledReport(
-		{ ...task, reportImage: imageInstruction },
+	const planned = { ...task, reportImage: imageInstruction };
+	const { text, observation, research } = await generateScheduledReport(
+		correction ? taskWithCorrection(planned, correction) : planned,
 		services,
 	);
+	if (correction) {
+		const explanation = await services.reviewCorrection({
+			correction,
+			previous: task.lastMessage,
+			report: text,
+			evidence: research,
+			persona: observation.persona,
+		});
+		// Drawing the same report again would only look like the request was ignored.
+		if (explanation) return { text: explanation, explanation: true };
+	}
 	return {
 		text,
 		...(imageInstruction?.delivery === "image_only"

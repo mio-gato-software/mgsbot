@@ -1006,6 +1006,54 @@ test("manual execution uses a saved task once without advancing its schedule or 
 	expect((await store.read()).tasks).toEqual(before);
 });
 
+test("a corrected report run carries the change resolved by the conversation check", async () => {
+	await store.apply(input, plan([action()]));
+	const task = (await store.read()).tasks[0];
+	if (!task) throw new Error("Missing task");
+	const text = "¿Dónde está la tabla corregida?";
+	for (const [index, [proposed, reviewed, expected]] of (
+		[
+			["Verde segundo", "Verde va de segundo", "Verde va de segundo"],
+			["Verde segundo", undefined, "Verde segundo"],
+			[undefined, undefined, undefined],
+			["", null, undefined],
+		] as const
+	).entries()) {
+		const received: unknown[] = [];
+		await handleCommitmentRequest(
+			{
+				...input,
+				messageId: 50 + index,
+				text,
+				recentConversation: [
+					{ role: "user", text: "Verde va de segundo, corrige la imagen" },
+				],
+			},
+			{
+				store,
+				now: () => now,
+				interpret: async () =>
+					plan([], {
+						run: { taskId: task.id, evidence: text, correction: proposed },
+					}),
+				reviewDraft: async () => ({
+					kind: "run",
+					taskId: task.id,
+					evidence: text,
+					correction: reviewed,
+				}),
+			},
+			{
+				run: async (_task, _recordPhoto, correction) => {
+					received.push(correction);
+				},
+				reply: () => {},
+			},
+		);
+		expect(received).toEqual([expected]);
+	}
+});
+
 test("manual execution rejects wrong-chat, inactive and fabricated targets and forged evidence", async () => {
 	await store.apply(input, plan([action()]));
 	const task = (await store.read()).tasks[0];

@@ -21,6 +21,7 @@ import {
 } from "../../operation-deadline.ts";
 import { transcribeAudio } from "../../stt/index.ts";
 import { safeMediaExtension, withRetry } from "../../utils.ts";
+import { telegramNetworkError } from "./network-error.ts";
 
 export { MAX_TEXT_ATTACHMENT_BYTES, readTextAttachmentBytes };
 
@@ -127,7 +128,10 @@ export async function downloadTelegramMedia(
 						error instanceof DownloadSizeError
 					)
 						throw error;
-					throw new HttpError(`${kind} download connection failed`, error);
+					throw telegramNetworkError(
+						`${kind} download connection failed`,
+						error,
+					);
 				}
 			}),
 		3,

@@ -1,5 +1,5 @@
 import { run, sequentialize } from "@grammyjs/runner";
-import { type Bot, Context } from "grammy";
+import { type Bot, Context, HttpError } from "grammy";
 import type { Update } from "grammy/types";
 import { isBotOff, isSleepingHour } from "../../bot-state.ts";
 import { ChatUpdateQueue } from "../../chat-update-queue.ts";
@@ -17,6 +17,7 @@ import {
 } from "../../runtime-health.ts";
 import { combineTelegramUpdates, type telegramBurstKey } from "./bursts.ts";
 import { UpdateInbox } from "./inbox.ts";
+import { telegramNetworkError } from "./network-error.ts";
 import { detectMentionType } from "./routing.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
 
@@ -54,6 +55,10 @@ export function registerUpdateProcessing(
 				payload,
 				operation ? (controller.signal as unknown as typeof signal) : signal,
 			);
+		} catch (error) {
+			throw error instanceof HttpError
+				? telegramNetworkError(error.message, error.error)
+				: error;
 		} finally {
 			operation?.removeEventListener("abort", cancel);
 			signal?.removeEventListener("abort", cancel);
@@ -163,7 +168,13 @@ export function startBotRunner(
 				getUpdates: async (...args: Parameters<typeof bot.api.getUpdates>) => {
 					if (retrying) pendingBefore = Math.floor(Date.now() / 1000);
 					retrying = true;
-					const updates = await bot.api.getUpdates(...args);
+					const updates = await bot.api
+						.getUpdates(...args)
+						.catch((error: unknown) => {
+							if (!args[1]?.aborted)
+								log.warn("[polling] Could not fetch updates:", error);
+							throw error;
+						});
 					retrying = false;
 					if (!inbox) throw new Error("Telegram inbox unavailable");
 					inbox.admit(updates, allowed);
@@ -175,7 +186,8 @@ export function startBotRunner(
 		},
 		{
 			sink: { concurrency: UPDATE_CONCURRENCY },
-			runner: { maxRetryTime: 120_000 },
+			// The library prints raw errors itself. Failed polls are logged above.
+			runner: { maxRetryTime: 120_000, silent: true },
 		},
 	);
 	// runner 2.0.3 stops fetching before every middleware promise has settled.

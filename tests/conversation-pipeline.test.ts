@@ -27,6 +27,7 @@ import {
 	defaultResponseDependencies,
 	sendResponse,
 } from "../src/response-processor.ts";
+import { prepareTurn } from "../src/turn-memory.ts";
 import type { SemanticFact } from "../src/types.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
@@ -1194,6 +1195,52 @@ test("group continuation routing interprets an authorized report retry and uses 
 	expect(interpreted).toBe(true);
 	expect(photos).toBe(1);
 	expect(spies.replies).toHaveLength(0);
+});
+
+test("a correction that could not be applied is answered in words and not recorded as a report", async () => {
+	const { ctx, spies } = makeMockContext({ chatId: ++chatId });
+	const services = dependencies();
+	services.commitments = async (_input, _services, execution) => {
+		await execution?.run(
+			{ id: "saved-report" } as never,
+			async () => {
+				throw Error("No photo was delivered");
+			},
+			"Verde va de segundo",
+		);
+		return "";
+	};
+	services.scheduled = async (_task, correction) => {
+		expect(correction).toBe("Verde va de segundo");
+		return { text: "Lo dejé igual: falta confirmarlo.", explanation: true };
+	};
+	await processConversation(ctx, "Corrige la tabla", "Ada", {}, services);
+	expect(spies.replies.map(({ text }) => text)).toEqual([
+		"Lo dejé igual: falta confirmarlo.",
+	]);
+	const last = (await loadSensory(chatId)).messages.at(-1);
+	expect(last?.content).toBe("Lo dejé igual: falta confirmarlo.");
+	expect(last?.reportTaskId).toBeUndefined();
+});
+
+test("chat replies are told when they cannot deliver a requested image", async () => {
+	for (const allowed of [false, true]) {
+		const { ctx } = makeMockContext({ chatId: ++chatId });
+		const services = dependencies();
+		services.prepareTurn = async (...args) => ({
+			...(await prepareTurn(...args)),
+			allowPhotoRequest: allowed,
+		});
+		let system = "";
+		services.generate = async (prompt) => {
+			system = prompt;
+			return "Entiendo.";
+		};
+		await processConversation(ctx, "La hiciste igual", "Ada", {}, services);
+		expect(system.includes("cannot create, edit, correct or resend")).toBe(
+			!allowed,
+		);
+	}
 });
 
 test("unthreaded bilingual retries recover the saved image-only report before a lookup or generic photo", async () => {

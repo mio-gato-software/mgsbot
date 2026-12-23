@@ -3,6 +3,7 @@ import {
 	generateScheduledImage,
 	planScheduledImage,
 } from "../src/commitments/image.ts";
+import { reviewReportCorrection } from "../src/commitments/report-correction.ts";
 import {
 	generateScheduledDelivery,
 	repairScheduledReport,
@@ -470,4 +471,71 @@ test("portrait report corrections carry forward into a final redraw that still r
 			expect(prompts[2]).toContain("Azul 3–2 Verde");
 		}
 	}
+});
+
+test("a requested correction reaches research, audit and drawing, and a rejected one is explained without an image", async () => {
+	const correction = "Verde va de segundo porque ganó el desempate";
+	for (const applied of [true, false]) {
+		let draws = 0;
+		const result = await generateScheduledDelivery(
+			{
+				...task,
+				reportImage: { delivery: "image_only", description: "Tabla" },
+			},
+			{
+				...services,
+				generate: async (_system, messages) => {
+					expect(messages[0]?.content).toContain("Verde va de segundo");
+					expect(messages[0]?.content).toContain("never proof by itself");
+					return "2. Equipo Verde 3-4";
+				},
+				reviewCorrection: async (input) => {
+					expect(input).toMatchObject({
+						correction,
+						previous: "Old table: Equipo Azul 4-2.",
+						report: "2. Equipo Verde 3-4",
+					});
+					return applied
+						? undefined
+						: "Lo dejé igual: el desempate sigue sin confirmarse.";
+				},
+				image: async () => {
+					draws++;
+					return Buffer.from("table");
+				},
+			},
+			correction,
+		);
+		expect(draws).toBe(applied ? 1 : 0);
+		if (applied) expect(result.delivery).toBe("image_only");
+		else
+			expect(result).toEqual({
+				text: "Lo dejé igual: el desempate sigue sin confirmarse.",
+				explanation: true,
+			});
+	}
+	expect(task.instruction).not.toContain("CORRECTION");
+});
+
+test("the correction check explains only a missing change and never blocks a report on failure", async () => {
+	const input = {
+		correction: "Verde va de segundo",
+		report: "2. Equipo Azul",
+		evidence: ["Azul y Verde empatados"],
+		persona: "Persona",
+	};
+	for (const [output, expected] of [
+		['{"applied":true}', undefined],
+		['{"applied":false,"reply":"Sigue pendiente."}', "Sigue pendiente."],
+		['{"applied":false}', undefined],
+		["not json", undefined],
+	] as const)
+		expect(await reviewReportCorrection(input, async () => output)).toBe(
+			expected,
+		);
+	expect(
+		await reviewReportCorrection(input, async () => {
+			throw new Error("offline");
+		}),
+	).toBeUndefined();
 });
