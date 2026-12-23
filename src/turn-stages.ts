@@ -99,7 +99,10 @@ export async function prepareAgenda(
 	},
 	dependencies: {
 		commitments: typeof handleCommitmentRequest;
-		scheduled: (task: ScheduledTask) => Promise<ScheduledMessage | string>;
+		scheduled: (
+			task: ScheduledTask,
+			correction?: string,
+		) => Promise<ScheduledMessage | string>;
 	},
 ) {
 	const { turn, options, chatId, messages } = input;
@@ -139,12 +142,13 @@ export async function prepareAgenda(
 						reply: (text) => {
 							result.taskResponse = text;
 						},
-						run: async (task, recordPhoto) => {
+						run: async (task, recordPhoto, correction) => {
 							try {
-								const delivery = await dependencies.scheduled(task);
+								const delivery = await dependencies.scheduled(task, correction);
 								result.taskDelivery =
 									typeof delivery === "string" ? { text: delivery } : delivery;
 								result.taskResponse = result.taskDelivery.text;
+								if (result.taskDelivery.explanation) return;
 								result.executedTask = task;
 								result.recordReportPhoto = recordPhoto;
 							} catch (error) {

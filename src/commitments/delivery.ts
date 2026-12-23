@@ -11,6 +11,8 @@ export interface ScheduledMessage {
 	delivery?: "image_only";
 	image?: Buffer;
 	observation?: BehaviorObservation;
+	/** An explanation sent in place of the report, which was not delivered. */
+	explanation?: true;
 }
 
 export async function deliverScheduledMessage(
