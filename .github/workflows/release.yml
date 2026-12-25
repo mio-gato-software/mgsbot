@@ -1,6 +1,7 @@
 name: Release
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -12,45 +13,68 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build release binaries
+  validate:
+    name: Validate sources
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.5.0
       - run: sh scripts/check-private-files.sh
       - run: bun install --frozen-lockfile
       - run: bun audit
       - run: bun run lint
       - run: bun run typecheck
-      - run: bun test
+      - run: bun run check:architecture
 
-      - name: Build for Linux
-        run: bun build index.ts --compile --target=bun-linux-x64 --outfile=mgsbot-linux
-
-      - name: Build for macOS
-        run: bun build index.ts --compile --target=bun-darwin-arm64 --outfile=mgsbot-macos
-
-      - name: Build for Windows
-        run: bun build index.ts --compile --target=bun-windows-x64 --outfile=mgsbot-windows.exe
-
-      - name: Upload release binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  build:
+    name: AOT ${{ matrix.target }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+            asset: mgsbot-linux
+          - runner: macos-15
+            target: darwin-arm64
+            asset: mgsbot-macos
+          - runner: windows-2025
+            target: win32-x64
+            asset: mgsbot-windows.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: release-binaries
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - name: Check native target
+        run: bun -e "if (process.platform + '-' + process.arch !== '${{ matrix.target }}') process.exit(1)"
+      - run: bun install --frozen-lockfile
+      - run: bun test --aot --timeout 20000
+      - name: Compile and benchmark the native executable
+        run: bun run benchmark:aot
+      - name: Check the release executable
+        shell: bash
+        run: |
+          mv dist/mgsbot-aot${{ runner.os == 'Windows' && '.exe' || '' }} dist/${{ matrix.asset }}
+          ./dist/${{ matrix.asset }} --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.target }}
           if-no-files-found: error
-          path: |
-            mgsbot-linux
-            mgsbot-macos
-            mgsbot-windows.exe
+          path: dist/${{ matrix.asset }}
 
   publish:
     name: Publish release
     needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -58,11 +82,18 @@ jobs:
       - name: Download release binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-binaries
+          pattern: native-*
+          merge-multiple: true
           path: release-binaries
 
+      - name: Verify all three assets before publishing
+        run: |
+          for asset in mgsbot-linux mgsbot-macos mgsbot-windows.exe; do
+            test -s "release-binaries/$asset"
+          done
+
       - name: Create Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}

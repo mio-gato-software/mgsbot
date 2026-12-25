@@ -278,5 +278,7 @@ export function safeMediaExtension(
 
 /** Verbose dev logging gate (NODE_ENV=development). */
 export function isDev(): boolean {
-	return process.env.NODE_ENV === "development";
+	// Bun 1.5 inlines direct process.env.NODE_ENV reads in production builds.
+	const { NODE_ENV } = process.env;
+	return NODE_ENV === "development";
 }

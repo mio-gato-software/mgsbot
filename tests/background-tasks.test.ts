@@ -54,7 +54,7 @@ test("a failed background task does not prevent draining successful tasks", asyn
 });
 
 test("importing embeddings does not create a timer that keeps a process alive", () => {
-	const modulePath = new URL("../src/embeddings.ts", import.meta.url).pathname;
+	const modulePath = new URL("../src/embeddings.ts", import.meta.url).href;
 	const result = Bun.spawnSync(
 		[process.execPath, "-e", `await import(${JSON.stringify(modulePath)});`],
 		{

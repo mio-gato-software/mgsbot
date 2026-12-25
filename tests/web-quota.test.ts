@@ -66,7 +66,7 @@ test("provider resources have independent budgets for the same account key", asy
 
 test("multiple processes reserve from the same rolling ledger", async () => {
 	const directory = await fixture();
-	const modulePath = new URL("../src/web-quota.ts", import.meta.url).pathname;
+	const modulePath = new URL("../src/web-quota.ts", import.meta.url).href;
 	const script = `
 		const { reserveWebQuota } = await import(${JSON.stringify(modulePath)});
 		try {

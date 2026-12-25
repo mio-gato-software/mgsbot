@@ -24,6 +24,19 @@ const channel =
 if (channel !== "telegram" && channel !== "console" && channel !== "whatsapp")
 	throw new Error("Choose --channel telegram, console or whatsapp");
 process.env.MESSAGING_CHANNEL = channel;
+if (process.argv.includes("--healthcheck")) {
+	const { isRuntimeHealthy, HEARTBEAT_FILE } = await import(
+		"./src/runtime-health.ts"
+	);
+	try {
+		process.exit(
+			isRuntimeHealthy(await Bun.file(HEARTBEAT_FILE).json()) ? 0 : 1,
+		);
+	} catch {
+		process.exit(1);
+	}
+}
+
 // --- Normalize env var aliases ---
 
 if (!process.env.CHAT_PROVIDER && process.env.PROVIDER) {
@@ -48,6 +61,7 @@ Usage:
   ./mgsbot                       Start the bot
   ./mgsbot --channel console     Start a local text client with isolated memory
   ./mgsbot --channel whatsapp    Start the private text webhook on loopback
+  ./mgsbot --healthcheck         Exit successfully only for a healthy runtime heartbeat
   ./mgsbot --show-providers      Check AI settings offline and show selected providers
   ./mgsbot --setup               Run the web setup wizard for .env
   ./mgsbot --init-profile        Create memory/bot_profile.json for manual personality setup

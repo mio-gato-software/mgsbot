@@ -26,8 +26,10 @@ bun run dev          # Run the bot in watch mode
 bun test             # Run the test suite (tests/)
 bun run check:architecture # Check runtime imports and Bun pins
 bun run typecheck    # TypeScript type check (tsc --noEmit)
-bun run build        # Compile to a single executable (./mgsbot)
-bun run build:linux  # Cross-compile for Linux x64
+bun run build        # Native AOT build (./mgsbot)
+bun run build:aot    # Native AOT build under dist/
+bun run build:linux  # Build on a Linux x64 host only
+bun run benchmark:aot # Measure AOT against a disposable JIT reference
 ```
 
 Headless profile/rules management (no chat setup needed):
@@ -42,7 +44,7 @@ bun run promote:stats  # Promotion bar calibration + extraction-quality report
 bun run memory:stats   # Background usage, embedding cache hits, memory prompt size
 ```
 
-Releases: `bun run release:patch|minor|major` bumps the version, tags, and pushes. The tag workflow validates and builds `mgsbot-linux` (Linux x64), `mgsbot-macos` (macOS ARM64) and `mgsbot-windows.exe` (Windows x64), then publishes them as latest on `mio-gato-software/mgsbot`. Pushing `main` alone does not publish release assets. `v1.0.66` includes the weather queries; generic upgrade guidance is in [docs/deployment.md](docs/deployment.md).
+Releases: `bun run release:patch|minor|major` bumps the version, tags, and pushes. The tag workflow runs AOT tests and benchmarks on native runners, then packages `mgsbot-linux` (Linux x64), `mgsbot-macos` (macOS ARM64) and `mgsbot-windows.exe` (Windows x64), then publishes them as latest on `mio-gato-software/mgsbot`. Manual Release runs and `main` pushes do not publish release assets. Only native AOT executables ship. `v1.0.66` includes the weather queries; generic upgrade guidance is in [docs/deployment.md](docs/deployment.md).
 
 ## Public repository privacy
 
@@ -50,7 +52,7 @@ Documentation, comments, test fixtures and metadata are public. Use fictional na
 
 Keep instance-specific operational records and deployment snapshots outside version control; root `deploy-notes/` and `deploy-backups/` are ignored. Review the complete files and final diff for personal information and secrets before public commits or PRs. Removing a value from the current tree does not remove it from published history; report earlier exposure separately instead of claiming it has been erased or rewriting history without authorization.
 
-TypeScript is executed directly by Bun (no emit) — which means type errors do NOT fail at runtime. CI runs `bun run typecheck`; run it locally before committing.
+Development runs TypeScript directly. Release and Docker builds use Bun AOT, which checks reachable code. Run the full `bun run typecheck` before committing.
 
 ## Lint & Format
 
@@ -392,12 +394,12 @@ Requires a `.env` file (see `.env.sample`). Key variables:
 
 ## Tech Stack
 
-- **Runtime:** Bun v1.4.2 (pinned in CI)
-- **Bot framework:** grammY (`grammy` ^1.46.0)
-- **AI:** OpenAI (`openai` ^7.30.0, default chat `gpt-6.2-sol`) and/or Google GenAI (`@google/genai` 2.27.0)
+- **Runtime:** Bun v1.5.0 (pinned in CI)
+- **Bot framework:** grammY (`grammy` ^1.48.1)
+- **AI:** OpenAI (`openai` ^7.82.1, default chat `gpt-6.2-sol`) and/or Google GenAI (`@google/genai` 3.12.0)
 - **Language:** TypeScript (strict mode incl. `noUncheckedIndexedAccess`, ESNext target, bundler module resolution; checked via `bun run typecheck`)
 - **Source code language:** English (variables, functions, comments, file names)
-- **Linter/Formatter:** Biome (`@biomejs/biome` 2.5.15, config in `biome.json`)
+- **Linter/Formatter:** Biome (`@biomejs/biome` 2.6.12, config in `biome.json`)
 - **Tests:** `bun test` (tests/ folder)
-- **CI:** GitHub Actions (`ci.yml`: lint, typecheck, coverage tests and Docker build for `main` pushes/PRs; `release.yml`: lint, typecheck, tests and cross-platform binaries on `v*` tags)
+- **CI:** GitHub Actions (`ci.yml`: lint, typecheck, coverage tests and Docker build for `main` pushes/PRs; `release.yml`: validation, AOT tests and native builds on manual runs and `v*` tags)
 - **Bot conversational language:** Adapts to user (default Spanish, configured during setup)

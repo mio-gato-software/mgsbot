@@ -9,6 +9,12 @@ Living document. Rules:
 
 ## Pending
 
+### Measure sustained AOT usage with a test account
+
+- **Why** — The [release benchmark](docs/deployment.md#reading-the-benchmark) measures synthetic console traffic. It cannot establish long-running memory use or delivery latency with live providers.
+- **What to do** — With a dedicated Telegram test account and isolated store, exercise polling, restart, image processing, backups and SQLite recovery. Track resident memory, CPU, delivery failures and response times over sustained traffic. Keep credentials and observations private.
+- **Size** — Medium. Added 2026-12-25.
+
 ### Check group participation with live model replies
 
 - **Why** — Offline tests exercise the assembled prompt and delivery decisions. The local provider requests failed before returning usable model replies.

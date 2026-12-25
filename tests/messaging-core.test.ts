@@ -1,5 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { deliverScheduledMessage } from "../src/commitments/delivery.ts";
@@ -55,6 +61,46 @@ function run(script: string[], simple = false, channel = "console") {
 		rmSync(cwd, { recursive: true, force: true });
 	}
 }
+test("healthcheck reads only the selected channel heartbeat without starting a bot", () => {
+	const cwd = mkdtempSync(join(tmpdir(), "mgsbot-health-"));
+	try {
+		const dir = join(cwd, "state", ".channels", "console");
+		mkdirSync(dir, { recursive: true });
+		const file = join(dir, "runtime-health.json");
+		const check = (channel: string) =>
+			Bun.spawnSync(
+				[
+					process.execPath,
+					"--no-env-file",
+					resolve(import.meta.dir, "../index.ts"),
+					"--channel",
+					channel,
+					"--healthcheck",
+				],
+				{
+					cwd,
+					env: { PATH: process.env.PATH, MEMORY_DIR: "state" },
+					timeout: 3000,
+				},
+			).exitCode;
+		expect(check("console")).toBe(1);
+		writeFileSync(file, "damaged");
+		expect(check("console")).toBe(1);
+		const health = new RuntimeHealth();
+		writeFileSync(file, JSON.stringify(health.snapshot(0)));
+		expect(check("console")).toBe(0);
+		expect(check("telegram")).toBe(1);
+		writeFileSync(
+			file,
+			JSON.stringify(health.snapshot(0, Date.now() - 180000)),
+		);
+		expect(check("console")).toBe(1);
+		expect(existsSync(join(cwd, "audios"))).toBe(false);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+}, 20000);
+
 test("console engine isolates opaque accounts, routes authorship and delivers a saved reminder once after restart", () => {
 	expect(run([join(import.meta.dir, "helpers/channel-probe.ts")])).toContain(
 		"Channel probe passed",

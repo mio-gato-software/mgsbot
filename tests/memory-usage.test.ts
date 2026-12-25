@@ -75,7 +75,6 @@ test("background Responses usage is recorded with its operation", async () => {
 	// A prior test may have initialized the SDK singleton with another fetch.
 	// Isolate the client and install the transport mock before its first use.
 	const script = `
-		import './tests/preload.ts';
 		import { generateBackgroundResponseWithModel } from './src/ai/core.ts';
 		import { loadMemoryUsage } from './src/memory/usage-metrics.ts';
 		let requests = 0;
@@ -105,20 +104,23 @@ test("background Responses usage is recorded with its operation", async () => {
 		);
 		console.log('RESULT:' + JSON.stringify({ response, record, requests }));
 	`;
-	const proc = Bun.spawn([process.execPath, "--eval", script], {
-		cwd: `${import.meta.dir}/..`,
-		env: {
-			...process.env,
-			BACKGROUND_PROVIDER: "openai",
-			BACKGROUND_MODEL: "gpt-test-memory",
-			BACKGROUND_FALLBACK_TO_CHAT: "false",
-			OPENAI_API_KEY: "test-no-network",
-			PROMOTION_METRICS: "true",
-			NODE_ENV: "production",
+	const proc = Bun.spawn(
+		[process.execPath, "--no-env-file", "--eval", script],
+		{
+			cwd: `${import.meta.dir}/..`,
+			env: {
+				...process.env,
+				BACKGROUND_PROVIDER: "openai",
+				BACKGROUND_MODEL: "gpt-test-memory",
+				BACKGROUND_FALLBACK_TO_CHAT: "false",
+				OPENAI_API_KEY: "test-no-network",
+				PROMOTION_METRICS: "true",
+				NODE_ENV: "production",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
 		},
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	);
 	const [stdout, stderr, exit] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
