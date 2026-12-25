@@ -257,7 +257,7 @@ test("the wizard rejects a multiline model name before writing configuration", (
 });
 
 test("headless startup with missing credentials exits without opening the wizard", () => {
-	const entry = new URL("../index.ts", import.meta.url).pathname;
+	const entry = join(import.meta.dir, "../index.ts");
 	const result = Bun.spawnSync([process.execPath, "--no-env-file", entry], {
 		cwd: memoryPath(),
 		env: { PATH: process.env.PATH, MEMORY_DIR: process.env.MEMORY_DIR },

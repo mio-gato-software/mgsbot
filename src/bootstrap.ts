@@ -6,6 +6,7 @@ import { access } from "./core/access.ts";
 import { log } from "./logger.ts";
 import { initializePlugins } from "./plugins/loader.ts";
 import { formatAutomaticProviderAlert } from "./provider-options.ts";
+import { isDev } from "./utils.ts";
 
 // --- Bot imports (after env vars are confirmed present) ---
 
@@ -214,7 +215,7 @@ export async function startApplication(
 	process.on("SIGTERM", () => shutdown("SIGTERM"));
 	process.on("SIGINT", () => shutdown("SIGINT"));
 
-	if (process.env.NODE_ENV === "development") {
+	if (isDev()) {
 		log.debug("[startup] Bot started (NODE_ENV=development)");
 	}
 }

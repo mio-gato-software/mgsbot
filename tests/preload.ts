@@ -2,12 +2,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveLegacyClassifierProvider } from "../src/ai/platform.ts";
-
+import { knownEnvVarNames } from "../src/provider-options.ts";
 import { requireImageRuntime } from "../src/runtime-check.ts";
 
 requireImageRuntime();
 
 // Always replace inherited configuration: bun test must never mutate live memory.
+for (const name of knownEnvVarNames()) {
+	if (name !== "NODE_ENV") delete process.env[name];
+}
 const root = mkdtempSync(join(tmpdir(), "mgsbot-tests-"));
 process.env.MEMORY_DIR = root;
 process.env.MESSAGING_CHANNEL = "telegram";

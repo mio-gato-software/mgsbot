@@ -32,9 +32,7 @@ export const DOCUMENT_PLATFORMS = [
 export type SupportProviderName = AiPlatform;
 export type BackgroundProviderName = AiPlatform;
 export type ClassifierProviderName =
-	| AiPlatform
-	| "typesafe"
-	| "openai-decisions";
+	AiPlatform | "typesafe" | "openai-decisions";
 
 export const DEFAULT_GEMINI_BACKGROUND_MODEL = "gemini-3.6-flash";
 export const DEFAULT_GEMINI_CLASSIFIER_MODEL = "gemini-3.5-flash-lite";

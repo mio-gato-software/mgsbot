@@ -68,8 +68,7 @@ const layoutReviewSchema = z
 	.nullable();
 type LayoutIssue = NonNullable<z.infer<typeof layoutReviewSchema>>;
 type ReportImageIssue =
-	| LayoutIssue
-	| { kind: "orientation"; correction: string };
+	LayoutIssue | { kind: "orientation"; correction: string };
 
 class ReportImageValidationError extends Error {
 	constructor(issue: ReportImageIssue) {

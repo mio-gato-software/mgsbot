@@ -1,3 +1,5 @@
+import { isDev } from "./utils.ts";
+
 type LogLevel = "debug" | "info" | "warn" | "error";
 
 const LEVELS: Record<LogLevel, number> = {
@@ -24,7 +26,7 @@ function isLogLevel(value: string | undefined): value is LogLevel {
 function threshold(): number {
 	const raw = process.env.LOG_LEVEL?.toLowerCase();
 	if (isLogLevel(raw)) return LEVELS[raw];
-	return process.env.NODE_ENV === "development" ? LEVELS.debug : LEVELS.info;
+	return isDev() ? LEVELS.debug : LEVELS.info;
 }
 
 /** Summarize failure metadata without retaining request or response payloads. */

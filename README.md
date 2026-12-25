@@ -27,7 +27,7 @@ Use the same channel for profile and rules commands, for example `bun run profil
 
 ## Quick start with Telegram
 
-Use **Bun 1.4.2** from [.bun-version](.bun-version). The runtime must include `Bun.Image`. On a fresh checkout, run the following in a POSIX shell.
+Use **Bun 1.5.0** from [.bun-version](.bun-version). The runtime must include `Bun.Image`. On a fresh checkout, run the following in a POSIX shell.
 
 ```sh
 git clone https://github.com/mio-gato-software/mgsbot.git
@@ -234,6 +234,6 @@ The process must be running to deliver messages. Scheduled workers check every 3
 
 Keep one writer per store. Preserve the entire data root, including the Telegram admission journal `update-inbox.sqlite`, across upgrades. The daily snapshots exclude this journal to avoid stale replay. Keep independent backups outside the volume. The owner can inspect permanent facts with `/memories`, search with `/memories <text>` and retire one with `/memories forget <id>`. Daily chat logs are opt-in with `ENABLE_CHAT_LOG=true`. Retention defaults to 30 days.
 
-For source changes, read [AGENTS.md](AGENTS.md) and [TODO.md](TODO.md). Use `bun run dev` for watch mode. Run `bun run lint:fix`, `bun run typecheck`, `bun run check:architecture` and `bun test` before delivery. See [deployment and upgrades](docs/deployment.md) for release assets, verification and rollback.
+For source changes, read [AGENTS.md](AGENTS.md) and [TODO.md](TODO.md). Use `bun run dev` for watch mode. Run `bun run lint:fix`, `bun run typecheck`, `bun run check:architecture` and `bun test` before delivery. Release binaries and Docker use native AOT compilation. Run `bun run build` on the target platform or `bun run benchmark:aot` for a [memory and timing comparison](docs/deployment.md#native-builds-and-performance). See [deployment and upgrades](docs/deployment.md) for release assets, verification and rollback.
 
 Forks are welcome. This project is closed to contributions. [MIT license](LICENSE)

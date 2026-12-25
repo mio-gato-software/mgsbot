@@ -66,6 +66,9 @@ function botFixture() {
 			allows_users_to_create_topics: false,
 			can_manage_bots: false,
 			supports_join_request_queries: false,
+			supports_guest_queries: false,
+			needs_inline_query_location: false,
+			has_topic_sidebar: false,
 		},
 	});
 }
@@ -510,7 +513,7 @@ test("timeouts in unauthorized chats and undirected group turns are quiet", asyn
 
 test("the shutdown latch refuses new deadline work", () => {
 	const modulePath = new URL("../src/operation-deadline.ts", import.meta.url)
-		.pathname;
+		.href;
 	const result = Bun.spawnSync(
 		[
 			process.execPath,

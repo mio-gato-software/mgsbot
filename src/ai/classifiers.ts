@@ -72,11 +72,7 @@ export interface GroupMessageIntentInput {
 
 export type GroupMessageIntentDecision = "respond" | "silence";
 export type GroupSocialAddressing =
-	| "direct"
-	| "about_bot"
-	| "continuation"
-	| "group_question"
-	| "ambient";
+	"direct" | "about_bot" | "continuation" | "group_question" | "ambient";
 export type GroupSocialAction = "respond" | "silence";
 
 export interface GroupSocialDecision {

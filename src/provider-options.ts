@@ -305,7 +305,7 @@ const CORE_ENV_VARS = [
 	"NODE_ENV",
 ] as const;
 
-function knownEnvVarNames(): Set<string> {
+export function knownEnvVarNames(): Set<string> {
 	const names = new Set<string>(CORE_ENV_VARS);
 	for (const key of Object.keys(ProviderEnvSchema.shape)) {
 		names.add(key);

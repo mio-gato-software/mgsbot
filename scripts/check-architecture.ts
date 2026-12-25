@@ -9,10 +9,13 @@ for (const [file, pin] of [
 	[".github/workflows/ci.yml", `bun-version: ${version}`],
 	[".github/workflows/release.yml", `bun-version: ${version}`],
 ] as const) {
+	const lines = (await Bun.file(file).text())
+		.split("\n")
+		.map((line) => line.trim().replace(/,$/, ""));
 	if (
-		!(await Bun.file(file).text())
-			.split("\n")
-			.some((line) => line.trim().replace(/,$/, "") === pin)
+		!lines.includes(pin) ||
+		(file.endsWith(".yml") &&
+			lines.some((line) => line.startsWith("bun-version:") && line !== pin))
 	)
 		throw new Error(`Check Bun pin in ${file}`);
 }

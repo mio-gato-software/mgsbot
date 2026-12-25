@@ -32,6 +32,46 @@ Weather queries are included from [v1.0.66](https://github.com/mio-gato-software
 
 Pushing source to `main` does not publish a release. The tag-triggered release workflow validates the source and builds all three assets before publication. An updater that queries `https://api.github.com/repos/mio-gato-software/mgsbot/releases/latest` receives the latest published release, not untagged source changes.
 
+## Native builds and performance
+
+The release workflow and Docker use Bun 1.5 [ahead-of-time compilation](https://bun.com/docs/compiler/aot). Bun marks AOT as experimental. The release workflow builds on three native runners. A failure in any platform's tests, compilation or benchmark blocks publication. The job with release write access verifies that all three executables are present before publishing.
+
+| Runner | Target | Release asset |
+| --- | --- | --- |
+| `ubuntu-24.04` | Linux x64 | `mgsbot-linux` |
+| `macos-15` | macOS ARM64 | `mgsbot-macos` |
+| `windows-2025` | Windows x64 | `mgsbot-windows.exe` |
+
+Run **Actions → Release → Run workflow** to build, test and compare the three platforms without publishing. Only a `v*` tag push publishes a release. Each runner uploads its own AOT executable. The temporary comparison binary is never eligible for upload or deployment.
+
+### Building locally
+
+Install development dependencies with `bun install --frozen-lockfile`. Use `bun run build` for the current host or `bun run build:aot` to write a separate executable under `dist/`. Both use the same AOT options. Run `bun run build:linux` on Linux x64. Bun rejects a cross-platform target. Use the native runner for another OS or architecture.
+
+```sh
+bun run typecheck
+bun test --aot --timeout 20000
+bun run build:aot
+./dist/mgsbot-aot --help
+./dist/mgsbot-aot --show-providers
+```
+
+The executable loads configuration at runtime. Keep credentials, profiles, memory, HTTP plugin manifests and media files in the installation directory or their configured locations. Docker compiles in a build stage and runs the native executable as the unprivileged `bun` user. Its health probe runs `mgsbot --healthcheck` against the selected channel's heartbeat and exits without starting a second bot.
+
+### Reading the benchmark
+
+Each native job writes a table to the GitHub Actions run summary. Run `bun run benchmark:aot` to reproduce it locally. This builds the AOT executable under `dist/` and the previous JIT format in a temporary directory using the same Bun version and source. The script deletes the comparison binary and disposable stores on exit. Windows measurements use PowerShell 7 (`pwsh`).
+
+- Build time includes one compilation per format and excludes dependency installation. File sizes use MiB.
+- Each format runs five times in alternating order. The table reports medians for elapsed time from process launch to the first reply, time to process 500 turns after 100 warm-up turns and resident memory at the end of those turns (working set on Windows).
+- The workload uses the console in simple mode with fixed replies from a loopback server. The script checks that every reply arrives and the bot exits cleanly. Compare results within each runner. Host load and filesystem speed affect timings. These measurements cannot predict real provider latency or memory growth over days.
+- Percentage change is relative to the JIT measurement. Negative values mean a smaller binary, less time or less memory.
+
+### Compatibility
+
+- AOT checks reachable TypeScript and can take longer to build. Keep the full typecheck. The compiler warns about a dynamic worker in grammY's optional distribution helper, optional terminal colors in `debug` and patterns compiled at runtime. The current Telegram runner uses `run` and `sequentialize`. Recheck packaging before adding worker threads. Code generated at runtime, including optimized Zod validators, can run more slowly.
+- **Production defaults.** [Bun 1.5](https://bun.com/blog/bun-v1.5#upgrading-to-1-5) defaults builds and ordinary `Bun.serve()` launches to production. The setup wizard and WhatsApp webhook use loopback and explicit handlers. Use `bun run dev` for watch mode. The bot reads its own logging level at runtime so `NODE_ENV=development` and `LOG_LEVEL` still work in compiled builds.
+
 ## Upgrade procedure
 
 1. Identify the intended release or source commit. Validate a source build with lint, typecheck and tests. Record source identity and the executable's SHA-256 in private deployment notes; builds made with different Bun versions or flags can have different hashes.
