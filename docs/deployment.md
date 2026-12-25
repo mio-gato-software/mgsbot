@@ -39,7 +39,7 @@ The release workflow and Docker use Bun 1.5 [ahead-of-time compilation](https://
 | Runner | Target | Release asset |
 | --- | --- | --- |
 | `ubuntu-24.04` | Linux x64 | `mgsbot-linux` |
-| `macos-15` | macOS ARM64 | `mgsbot-macos` |
+| `macos-26` | macOS ARM64 | `mgsbot-macos` |
 | `windows-2025` | Windows x64 | `mgsbot-windows.exe` |
 
 Run **Actions → Release → Run workflow** to build, test and compare the three platforms without publishing. Only a `v*` tag push publishes a release. Each runner uploads its own AOT executable. The temporary comparison binary is never eligible for upload or deployment.

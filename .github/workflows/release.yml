@@ -40,7 +40,7 @@ jobs:
           - runner: ubuntu-24.04
             target: linux-x64
             asset: mgsbot-linux
-          - runner: macos-15
+          - runner: macos-26
             target: darwin-arm64
             asset: mgsbot-macos
           - runner: windows-2025
