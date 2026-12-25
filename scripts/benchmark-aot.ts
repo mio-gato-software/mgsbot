@@ -61,7 +61,6 @@ async function measure(binary: string, endpoint: string, root: string) {
 	const start = performance.now();
 	const child = spawn(binary, ["--channel", "console"], {
 		cwd,
-		timeout: 60000,
 		stdio: ["pipe", "pipe", "inherit"],
 		env: {
 			PATH: process.env.PATH,
@@ -84,10 +83,16 @@ async function measure(binary: string, endpoint: string, root: string) {
 	let ready = 0;
 	let elapsed = 0;
 	let rss = 0;
+	// Durable writes can take longer than a minute per run on Windows.
+	const stalled = setTimeout(() => {
+		console.error(`No benchmark progress for 60s after ${count} replies`);
+		child.kill();
+	}, 60_000);
 	try {
 		child.stdin.write("Synthetic question.\n".repeat(warmup));
 		for await (const line of lines) {
 			if (!line.endsWith(`> ${reply}`)) continue;
+			stalled.refresh();
 			count++;
 			if (count === 1) first = performance.now() - start;
 			if (count === warmup) {
@@ -107,6 +112,7 @@ async function measure(binary: string, endpoint: string, root: string) {
 		}
 		return { first, elapsed, rss };
 	} finally {
+		clearTimeout(stalled);
 		if (child.exitCode === null && child.signalCode === null) child.kill();
 		await closed;
 	}
@@ -142,7 +148,11 @@ async function benchmark(root: string) {
 			const order = i % 2 === 0 ? [aot, jit] : [jit, aot];
 			for (const variant of order) {
 				const sample = await measure(variant.binary, server.url.href, root);
-				samples[variant === aot ? "aot" : "jit"].push(sample);
+				const format = variant === aot ? "aot" : "jit";
+				samples[format].push(sample);
+				console.log(
+					`${format} ${i + 1}/${runs} completed ${warmup + turns} replies`,
+				);
 			}
 		}
 	} finally {
