@@ -1,9 +1,10 @@
 import { log } from "./logger.ts";
 
-const QUIET_MS = 1800;
+const LIVE_QUIET_MS = 5_000;
+const BACKLOG_QUIET_MS = 1_800;
 // Telegram reports event times in whole seconds. Check these as well as
 // arrival times so a backlog after a restart cannot join unrelated turns.
-const MAX_EVENT_GAP_MS = Math.ceil(QUIET_MS / 1000) * 1000;
+const MAX_EVENT_GAP_MS = Math.ceil(LIVE_QUIET_MS / 1000) * 1000;
 const MAX_WAIT_MS = 10_000;
 const MAX_MESSAGES = 10;
 
@@ -102,7 +103,10 @@ export class ChatUpdateQueue<T = never> {
 					job.timer = undefined;
 					this.pump();
 				},
-				Math.min(QUIET_MS, MAX_WAIT_MS - (now - job.startedAt)),
+				Math.min(
+					burst.backlog ? BACKLOG_QUIET_MS : LIVE_QUIET_MS,
+					MAX_WAIT_MS - (now - job.startedAt),
+				),
 			);
 		}
 		this.chats.set(chat, queue);

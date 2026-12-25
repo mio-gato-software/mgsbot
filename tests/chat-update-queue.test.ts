@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, vi } from "bun:test";
 import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
 
 function deferred() {
@@ -84,24 +84,61 @@ test("bursts keep FIFO boundaries and charge capacity per message", async () => 
 	expect(queue.size()).toBe(0);
 });
 
-test("a collecting chat leaves execution slots free and replies after a quiet interval", async () => {
+test("live messages restart the five-second wait without blocking another chat", async () => {
 	const queue = new ChatUpdateQueue<number>(1);
 	const order: number[][] = [];
-	const done = deferred();
 	const work = async (batch: number[]) => {
 		order.push(batch);
-		done.resolve();
 	};
-	for (const message of [1, 2])
-		await queue.enqueue("collecting", work, {
+	const send = (message: number) =>
+		queue.enqueue("collecting", work, {
 			message,
-			burst: { key: "a", timestamp: 1000 },
+			burst: { key: "a", timestamp: Date.now() },
 		});
-	expect(queue.size()).toBe(2);
-	await queue.enqueue("other", async () => {
-		order.push([3]);
-	});
-	await done.promise;
-	await queue.drain();
-	expect(order).toEqual([[3], [1, 2]]);
+	vi.useFakeTimers();
+	try {
+		await send(1);
+		await vi.advanceTimersByTimeAsync(4_000);
+		await send(2);
+		expect(queue.size()).toBe(2);
+		await queue.enqueue("other", work, { message: 3 });
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(order).toEqual([[3]]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(order).toEqual([[3], [1, 2]]);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+test("live turns close at ten seconds and recovered messages keep their shorter wait", async () => {
+	const queue = new ChatUpdateQueue<number>(1);
+	const batches: number[][] = [];
+	const send = (room: string, message: number, backlog = false) =>
+		queue.enqueue(
+			room,
+			async (batch) => {
+				batches.push(batch);
+			},
+			{ message, burst: { key: "a", timestamp: Date.now(), backlog } },
+		);
+	vi.useFakeTimers();
+	try {
+		await send("live", 1);
+		await send("recovered", 2, true);
+		await vi.advanceTimersByTimeAsync(1_799);
+		expect(batches).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(batches).toEqual([[2]]);
+		await vi.advanceTimersByTimeAsync(2_200);
+		await send("live", 3);
+		await vi.advanceTimersByTimeAsync(4_000);
+		await send("live", 4);
+		await vi.advanceTimersByTimeAsync(1_999);
+		expect(batches).toEqual([[2]]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(batches).toEqual([[2], [1, 3, 4]]);
+	} finally {
+		vi.useRealTimers();
+	}
 });
