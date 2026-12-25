@@ -7,7 +7,8 @@ import { loadSensory } from "../src/memory/sensory.ts";
 import {
 	abortable,
 	currentOperationSignal,
-	withDeadline,
+	OperationTimeoutError,
+	withSharedOperationSignal,
 } from "../src/operation-deadline.ts";
 import { memoryPath } from "../src/runtime-paths.ts";
 import { loadEnvIntoProcess } from "../src/utils.ts";
@@ -141,17 +142,22 @@ test("empty model output keeps only the owner's turn and sends nothing", async (
 });
 test("interrupted setup retains the owner's turn and cannot complete later", async () => {
 	const { ctx, spies } = context();
+	const controller = new AbortController();
 	let release: (value: string) => void = () => {};
 	generate.mockImplementation(() =>
 		abortable(
 			new Promise<string>((resolve) => {
 				release = resolve;
+				// Interrupt the pending provider only after the owner's turn is durable.
+				queueMicrotask(() =>
+					controller.abort(new OperationTimeoutError("setup")),
+				);
 			}),
 			currentOperationSignal(),
 		),
 	);
 	await expect(
-		withDeadline("setup", 50, () =>
+		withSharedOperationSignal(controller.signal, () =>
 			processSetupConversation(ctx, "My profile", "Ana"),
 		),
 	).rejects.toThrow("timed out");
