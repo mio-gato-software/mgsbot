@@ -8,6 +8,7 @@ import {
 } from "bun:test";
 import {
 	classifyEditIntent,
+	classifyFollowingMedia,
 	classifyGroupBacklog,
 	classifyGroupSocialIntent,
 	classifyRepeatedSelfie,
@@ -819,6 +820,33 @@ test.each([
 		);
 		expect(decisionsSpy?.mock.calls[0]?.[0].input[0]).toMatchObject({
 			content: [{ type: "input_json", data: { pending, botName: "Iris" } }],
+		});
+		expect(legacySpy).not.toHaveBeenCalled();
+	},
+);
+
+test.each([
+	["¿Dónde se tomó?", "photo", undefined, 0.98],
+	[
+		"¿Puedes leer el letrero?\nEl de la izquierda",
+		"photo",
+		"Con el fondo amarillo",
+		0.93,
+	],
+	["¿Qué dijeron al final?", "video", undefined, 0.97],
+	["¿Qué hora es?", "video", "Para el resto del grupo", 0.01],
+] as const)(
+	"Decisions checks the text and following file without its contents: %s",
+	async (text, media, caption, probability) => {
+		process.env.CLASSIFIER_PROVIDER = "openai-decisions";
+		mockFetch(noTextFallback, () => ({
+			answers: [{ name: "related", type: "predicate", probability }],
+		}));
+		expect(await classifyFollowingMedia(text, media, caption)).toBe(
+			probability >= 0.8,
+		);
+		expect(decisionsSpy?.mock.calls[0]?.[0].input[0]).toMatchObject({
+			content: [{ type: "input_json", data: { text, media, caption } }],
 		});
 		expect(legacySpy).not.toHaveBeenCalled();
 	},

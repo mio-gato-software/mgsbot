@@ -81,6 +81,21 @@ export class UpdateInbox<Update> {
 			}
 		})();
 	}
+	// Preview an unclaimed burst before deciding where to split it. Leave the
+	// bodies durable until each resulting turn starts, even during shutdown.
+	pendingBatch(updates: Update[]) {
+		const pending = this.db.query(
+			"SELECT 1 FROM inbox WHERE bot=? AND id=? AND status='pending'",
+		);
+		const seen = new Set<Key>();
+		return updates.filter((update) => {
+			const id = this.key(update);
+			if (seen.has(id)) return false;
+			seen.add(id);
+			return !!pending.get(this.botId, id);
+		});
+	}
+
 	// Claim the entire turn atomically, excluding replayed transport events.
 	startBatch(updates: Update[]): Update[] {
 		return this.db.transaction(() =>

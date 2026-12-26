@@ -233,7 +233,7 @@ The process must be running to deliver messages. Scheduled workers check every 3
 | --- | --- |
 | Setup repeats or memory looks empty | Compare working directory, channel, `MEMORY_DIR` and `profile:show`. Keep the original store intact |
 | Replies stop | Check the owner DM with `/on`. `/off` persists across restarts. Check group ID, sleep hours and the selected store's `runtime-health.json` |
-| Several messages get one reply | Telegram groups up to ten compatible live messages until five seconds of quiet or ten seconds total. Photos stay separate. See [rapid messages](docs/messaging.md#rapid-messages) |
+| Several messages get one reply | Telegram groups up to ten compatible live messages until five seconds of quiet or ten seconds total. A photo or video can complete a pending text turn. See [rapid messages](docs/messaging.md#rapid-messages) |
 | No voice, photos, agenda or lasting memory | Check `SIMPLE_ASSISTANT_MODE`. It keeps recent conversation in RAM and disables these features. Operational files and lookup budgets remain. `ENABLE_TUTOR_MODE=true` separately selects English practice and transcription |
 | Wrong model or unexpected costs | Check service overrides, key capitalization, `/provider` and the startup summary. Run `bun run memory:stats` for measured usage and embedding cache hits, and `bun run promote:stats` for memory extraction decisions |
 | A reminder was missed | Verify access, saved timezone, pause state, expiry and owner alerts. Review the [agenda recovery guide](docs/agenda-and-preferences.md) before editing state |

@@ -15,6 +15,7 @@ import * as video from "../src/ai/video.ts";
 import * as vision from "../src/ai/vision.ts";
 import { backgroundTasks } from "../src/background-tasks.ts";
 import * as state from "../src/bot-state.ts";
+import { ChatUpdateQueue } from "../src/chat-update-queue.ts";
 import { type BotConfig, loadConfig, saveConfig } from "../src/config.ts";
 import * as weather from "../src/daily-weather.ts";
 import { resetGroupState } from "../src/group-state.ts";
@@ -502,6 +503,120 @@ function photo(options: MockContextOptions = {}) {
 		...options,
 	});
 }
+
+async function queuedTurns(...parts: Context[]) {
+	const queue = new ChatUpdateQueue<Update>(1);
+	const turns: Update[] = [];
+	for (const [index, ctx] of parts.entries()) {
+		if (!ctx.message) throw new Error("Missing message");
+		ctx.message.date = 100 + index;
+		await queue.enqueue(
+			String(ctx.chat?.id),
+			async (batch) => {
+				turns.push(combineTelegramUpdates(batch));
+			},
+			{
+				message: { update_id: index + 1, message: ctx.message },
+				burst: telegramBurstKey(ctx),
+			},
+		);
+	}
+	await queue.drain();
+	return turns;
+}
+
+test.each([
+	["Mia, ¿qué representa el eje azul?", "direct"],
+	["¿Logras distinguir el título, Mia?", "direct"],
+	["Les comparto la gráfica del equipo.", "ambient"],
+] as const)(
+	"group text followed by a bare photo: %s",
+	async (text, addressing) => {
+		const group = { chatType: "supergroup", chatId: -++nextChat } as const;
+		const { ctx: question } = context({ ...group, text });
+		const { ctx, spies } = photo({
+			...group,
+			messageId: 2,
+			caption: undefined,
+		});
+		const turns = await queuedTurns(question, ctx);
+		expect(turns).toHaveLength(1);
+		const update = turns[0];
+		Object.assign(ctx, { update, message: update?.message });
+		social.mockResolvedValue({ addressing, action: "respond", confidence: 1 });
+		await handlePhoto(ctx, "test-token");
+		expect(social.mock.calls[0]?.[0]).toMatchObject({
+			currentMessage: text,
+			imageAttached: true,
+		});
+		const count = addressing === "direct" ? 1 : 0;
+		expect(downloads).toBe(count);
+		expect(describe).toHaveBeenCalledTimes(count);
+		expect(generate).toHaveBeenCalledTimes(count);
+		expect(spies.replies).toHaveLength(count);
+		if (count) expect(describe.mock.calls[0]?.[2]).toBe(text);
+		const history = await messages(ctx);
+		expect(history).toHaveLength(1 + count);
+		expect(history[0]).toMatchObject({
+			userText: text,
+			image: { fileId: "photo", messageId: 2 },
+		});
+	},
+);
+
+test("one visual file closes the text turn, preserving captions, entities and subsequent files", async () => {
+	const chatId = ++nextChat;
+	const text = "🎬 ¿Qué se oye?";
+	const caption = "Al final";
+	const clip = { file_id: "clip", duration: 10 };
+	const turns = await queuedTurns(
+		context({ chatId, text }).ctx,
+		context({
+			chatId,
+			video: clip,
+			caption,
+			captionEntities: [{ type: "bold", length: 5, offset: 3 }],
+		}).ctx,
+		photo({ chatId, caption: undefined }).ctx,
+		context({ chatId, text: "¿Y ahora?" }).ctx,
+		context({ chatId, video_note: clip }).ctx,
+	);
+	expect(turns.map((turn) => turn.message)).toMatchObject([
+		{
+			video: clip,
+			caption: `${text}\n${caption}`,
+			caption_entities: [{ type: "bold", offset: text.length + 4, length: 5 }],
+		},
+		{ photo: [{ file_id: "photo" }], caption: undefined },
+		{ video_note: clip, caption: "¿Y ahora?" },
+	]);
+});
+
+test("a mixed voice turn cannot absorb a photo", async () => {
+	const chatId = ++nextChat;
+	const turns = await queuedTurns(
+		context({ chatId, voice: { file_id: "voice", duration: 5 } }).ctx,
+		context({ chatId, text: "Una cosa más" }).ctx,
+		photo({ chatId, caption: undefined }).ctx,
+	);
+	expect(turns.map((turn) => turn.message)).toMatchObject([
+		{ voice: { file_id: "voice" } },
+		{ photo: [{ file_id: "photo" }], caption: undefined },
+	]);
+});
+
+test("another person's text cannot absorb a photo", async () => {
+	const group = { chatId: -++nextChat, chatType: "group" } as const;
+	const turns = await queuedTurns(
+		context({ ...group, text: "¿Qué ves?" }).ctx,
+		photo({ ...group, from: { id: 33 }, caption: undefined }).ctx,
+	);
+	expect(turns.map((turn) => turn.message)).toMatchObject([
+		{ text: "¿Qué ves?" },
+		{ photo: [{ file_id: "photo" }], caption: undefined },
+	]);
+});
+
 test("non-inline photo analysis includes the question and cleans the image", async () => {
 	const { ctx, spies } = photo();
 	await handlePhoto(ctx, "test-token");

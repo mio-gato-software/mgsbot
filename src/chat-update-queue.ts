@@ -8,17 +8,19 @@ const MAX_EVENT_GAP_MS = Math.ceil(LIVE_QUIET_MS / 1000) * 1000;
 const MAX_WAIT_MS = 10_000;
 const MAX_MESSAGES = 10;
 
-export interface BurstKey {
+export interface BurstKey<T = never> {
 	key: string;
 	timestamp: number;
 	/** Recovered conversation, bounded by the queue capacity instead of live typing gaps. */
 	backlog?: boolean;
+	/** Dispatch immediately, joining the pending turn only if its parts are compatible. */
+	finalPart?: (pending: readonly T[]) => boolean;
 }
 
 interface Job<T> {
 	work: (messages: T[]) => Promise<void>;
 	messages: T[];
-	burst?: BurstKey;
+	burst?: BurstKey<T>;
 	startedAt: number;
 	timer?: ReturnType<typeof setTimeout>;
 }
@@ -56,7 +58,7 @@ export class ChatUpdateQueue<T = never> {
 	async enqueue(
 		chat: string,
 		work: (messages: T[]) => Promise<void>,
-		entry?: { message: T; burst?: BurstKey },
+		entry?: { message: T; burst?: BurstKey<T> },
 	): Promise<void> {
 		while (this.pending >= this.maxPending) {
 			await new Promise<void>((resolve) => this.capacityWaiters.add(resolve));
@@ -84,7 +86,8 @@ export class ChatUpdateQueue<T = never> {
 			(burst.backlog ||
 				Math.abs(burst.timestamp - tail.burst.timestamp) <= MAX_EVENT_GAP_MS) &&
 			now - tail.startedAt < MAX_WAIT_MS &&
-			tail.messages.length < limit
+			tail.messages.length < limit &&
+			(!burst.finalPart || burst.finalPart(tail.messages))
 		) {
 			job = tail;
 		} else {
@@ -95,6 +98,7 @@ export class ChatUpdateQueue<T = never> {
 		job.burst = burst;
 		if (
 			burst &&
+			!burst.finalPart &&
 			job.messages.length < limit &&
 			this.pending < this.maxPending
 		) {
