@@ -15,7 +15,11 @@ import {
 	type RuntimeHealth,
 	UPDATE_CONCURRENCY,
 } from "../../runtime-health.ts";
-import { combineTelegramUpdates, type telegramBurstKey } from "./bursts.ts";
+import {
+	combineTelegramUpdates,
+	type telegramBurstKey,
+	telegramTurns,
+} from "./bursts.ts";
 import { UpdateInbox } from "./inbox.ts";
 import { telegramNetworkError } from "./network-error.ts";
 import { detectMentionType } from "./routing.ts";
@@ -131,15 +135,28 @@ export function startBotRunner(
 				if (!persisted) return bot.handleUpdate(update);
 				const store = inbox;
 				if (!store) return;
-				const batch = store.startBatch(updates);
-				if (!batch.length) return;
-				try {
-					await bot.handleUpdate(combineTelegramUpdates(batch, burst?.backlog));
-					store.finishBatch(batch, health.isStopping() ? "uncertain" : "done");
-				} catch (error) {
-					store.finishBatch(batch, "uncertain");
-					throw error;
+				const turns =
+					updates.length > 1 ? await telegramTurns(updates, store) : [updates];
+				let failure: unknown;
+				for (const turn of turns) {
+					if (health.isStopping()) return;
+					const batch = store.startBatch(turn);
+					if (!batch.length) continue;
+					try {
+						await bot.handleUpdate(
+							combineTelegramUpdates(batch, burst?.backlog),
+						);
+						store.finishBatch(
+							batch,
+							health.isStopping() ? "uncertain" : "done",
+						);
+					} catch (error) {
+						store.finishBatch(batch, "uncertain");
+						// A separate follow-up still owns its delivery and receipt.
+						failure = error;
+					}
 				}
+				if (failure) throw failure;
 			},
 			{ message: update, burst },
 		);

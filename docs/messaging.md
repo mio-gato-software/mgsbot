@@ -6,7 +6,9 @@ One Bun process runs one client account. The client authenticates events and del
 
 The queue collects up to ten consecutive live messages from one sender in the same chat, thread and reply target. Each compatible message restarts a five-second wait. The turn closes after five seconds of quiet, ten seconds from the first message, or when an incompatible event arrives, whichever comes first. The bot sees the messages in order and can give one response to the whole turn. Events already in progress stay separate. An explicit queue drain flushes pending messages immediately.
 
-Telegram groups ordinary text, voice notes and addressed audio files. Uncaptioned voice notes can share a turn with text in DMs and replies to the same bot message. Mixed turns follow the stricter voice rules for dictated addresses. Audio files remain reference material. Commands, forwarded messages, web links, other attachments and setup stay separate. Each original event keeps its own replay receipt.
+In Telegram, you can send a question and then a single photo, supported image file, video or video note while the queue is still waiting. The file ends the wait. Before any download, the classifier checks the text, file type, caption and reply context. If it confirms a connection, the bot receives the text and caption in order with the file. If the connection is unclear or classification fails, the two turns stay separate. A file sent alone starts processing without an extra wait. Albums and subsequent files stay separate.
+
+Telegram also groups voice notes and addressed audio files. Uncaptioned voice notes can share a turn with text in DMs and replies to the same bot message. Mixed turns follow the stricter voice rules for dictated addresses and cannot take an additional attachment. Audio files remain reference material. Commands, forwarded messages, web links, other attachments and setup stay separate. Each original event keeps its own replay receipt.
 
 ## Catching up in Telegram groups
 

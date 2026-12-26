@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Bot, Context, HttpError } from "grammy";
+import type { Update } from "grammy/types";
 import {
 	telegramBacklog,
 	telegramBurstKey,
+	telegramTurns,
 } from "../src/adapters/telegram/bursts.ts";
 import {
 	defaultConversationDependencies,
 	handleTelegramBacklog,
 } from "../src/adapters/telegram/conversation.ts";
 import { UpdateInbox } from "../src/adapters/telegram/inbox.ts";
+import { detectMentionType } from "../src/adapters/telegram/routing.ts";
 import {
 	registerUpdateProcessing,
 	startBotRunner,
 } from "../src/adapters/telegram/update-processing.ts";
+import * as classifiers from "../src/ai/classifiers.ts";
 import * as state from "../src/bot-state.ts";
 import { loadConfig, saveConfig } from "../src/config.ts";
 import { loadSensory } from "../src/memory/sensory.ts";
@@ -70,6 +74,19 @@ function botFixture() {
 			needs_inline_query_location: false,
 			has_topic_sidebar: false,
 		},
+	});
+}
+
+function mockUpdatePages(bot: Bot, pages: Update[][]) {
+	bot.api.config.use(async (_previous, method, _payload, signal) => {
+		if (method !== "getUpdates") throw new Error("Unexpected network call");
+		const page = pages.shift();
+		if (page) return { ok: true, result: page } as never;
+		return new Promise((resolve) => {
+			const end = () => resolve({ ok: true, result: [] } as never);
+			if (signal?.aborted) end();
+			else signal?.addEventListener("abort", end, { once: true });
+		});
 	});
 }
 
@@ -180,19 +197,7 @@ test("the Telegram runner groups ten messages, preserves entity offsets and skip
 	});
 	const received: Context[] = [];
 	const complete = Promise.withResolvers<void>();
-	let delivered = false;
-	bot.api.config.use(async (_previous, method, _payload, signal) => {
-		if (method !== "getUpdates") throw new Error("Unexpected network call");
-		if (!delivered) {
-			delivered = true;
-			return { ok: true, result: [...batch, first] } as never;
-		}
-		return new Promise((resolve) => {
-			const end = () => resolve({ ok: true, result: [] } as never);
-			if (signal?.aborted) end();
-			else signal?.addEventListener("abort", end, { once: true });
-		});
-	});
+	mockUpdatePages(bot, [[...batch, first]]);
 	registerUpdateProcessing(bot, health);
 	bot.on("message:text", (ctx) => {
 		received.push(ctx);
@@ -269,6 +274,119 @@ function groupUpdate(id: number, sender: number, text: string, date: number) {
 		},
 	};
 }
+
+test("a live group question and a bare photo across polls reach the photo handler once and retain both receipts", async () => {
+	const bot = botFixture();
+	const health = new RuntimeHealth();
+	const old = loadConfig();
+	saveConfig({ botName: "Iris", isConfigured: true });
+	const now = Math.floor(Date.now() / 1000);
+	const question = groupUpdate(
+		6101,
+		200,
+		"📍 @test_bot ¿Qué dice el cartel?",
+		now + 5,
+	);
+	const mention = { type: "mention", offset: "📍 ".length, length: 9 };
+	Object.assign(question.message, { entities: [mention] });
+	const photo = groupUpdate(6102, 200, "", now + 6);
+	Object.assign(photo.message, {
+		text: undefined,
+		photo: [
+			{ file_id: "sign", file_unique_id: "sample", width: 640, height: 480 },
+		],
+	});
+	mockUpdatePages(bot, [[question], [photo]]);
+	const awake = spyOn(state, "isSleepingHour").mockReturnValue(false);
+	const related = spyOn(
+		classifiers,
+		"classifyFollowingMedia",
+	).mockResolvedValue(true);
+	registerUpdateProcessing(bot, health);
+	const received: Context[] = [];
+	const complete = Promise.withResolvers<void>();
+	bot.on("message:text", (ctx) => {
+		received.push(ctx);
+	});
+	bot.on("message:photo", (ctx) => {
+		received.push(ctx);
+		complete.resolve();
+	});
+	const runner = startBotRunner(bot, health, telegramBurstKey);
+	try {
+		await withDeadline("photo burst", 3000, () => complete.promise);
+		expect(related).toHaveBeenCalledWith(
+			question.message.text,
+			"photo",
+			undefined,
+			undefined,
+		);
+	} finally {
+		await runner.stop();
+		related.mockRestore();
+		awake.mockRestore();
+		saveConfig(old);
+	}
+	expect(received).toHaveLength(1);
+	const [turn] = received;
+	if (!turn) throw new Error("Missing photo turn");
+	expect(turn.update.update_id).toBe(photo.update_id);
+	expect(turn.message).toMatchObject({
+		message_id: photo.message.message_id,
+		photo: [{ file_id: "sign" }],
+		caption: question.message.text,
+		caption_entities: [mention],
+	});
+	expect(detectMentionType(turn, bot.botInfo.id)).toBe("tag");
+	const reopened = new UpdateInbox(bot.botInfo.id);
+	try {
+		expect(reopened.recover(() => true)).toEqual({
+			pending: [],
+			interrupted: 0,
+		});
+		reopened.admit([question, photo], () => true);
+		expect(reopened.startBatch([question, photo])).toEqual([]);
+	} finally {
+		reopened.close();
+	}
+});
+
+test("an unrelated group video cannot inherit a mention, even on classification failure or replay", async () => {
+	const question = groupUpdate(6111, 200, "@test_bot ¿qué hora es?", 100);
+	const clip = groupUpdate(6112, 200, "", 101);
+	Object.assign(clip.message, {
+		text: undefined,
+		video: { file_id: "clip", duration: 5 },
+	});
+	const updates = [question, clip];
+	const store = new UpdateInbox(42);
+	const asleep = spyOn(state, "isSleepingHour").mockReturnValue(false);
+	const related = spyOn(classifiers, "classifyFollowingMedia")
+		.mockResolvedValueOnce(false)
+		.mockRejectedValueOnce(new Error("unavailable"))
+		.mockResolvedValue(true);
+	try {
+		store.admit(updates, () => true);
+		const separate = [[question], [clip]];
+		expect(await telegramTurns(updates, store)).toEqual(separate);
+		expect(await telegramTurns(updates, store)).toEqual(separate);
+		asleep.mockReturnValue(true);
+		expect(await telegramTurns(updates, store)).toEqual(separate);
+		asleep.mockReturnValue(false);
+		store.finishBatch(store.startBatch([question]), "done");
+		expect(await telegramTurns(updates, store)).toEqual([[clip]]);
+		expect(related).toHaveBeenCalledTimes(2);
+		expect(store.recover(() => true)).toEqual({
+			pending: [clip],
+			interrupted: 0,
+		});
+	} finally {
+		store.finishBatch(updates, "done");
+		store.close();
+		related.mockRestore();
+		asleep.mockRestore();
+	}
+});
 
 test("queued and polled group messages yield one catch-up, then live turns resume", async () => {
 	const bot = botFixture();
@@ -424,6 +542,20 @@ test("catch-up respects chat, thread, command, forward and media boundaries", ()
 		expect(key({ forward_origin: { type: "hidden_user" } })).toBeUndefined();
 		expect(key({ text: "https://example.org/" })).toBeUndefined();
 		expect(key({ reply_to_message: { photo: [] } })).toBeUndefined();
+		const photo = {
+			text: undefined,
+			photo: [
+				{ file_id: "photo", file_unique_id: "one", width: 100, height: 100 },
+			],
+		};
+		expect(key(photo)).toBeUndefined();
+		expect(
+			key({ ...photo, date: 200, media_group_id: "album" }),
+		).toBeUndefined();
+		expect(
+			key({ ...photo, date: 200, caption: "https://example.org/" }),
+		).toBeUndefined();
+		expect(key({ ...photo, date: 200 })?.key).toBe(key({ date: 200 })?.key);
 		expect(
 			key({ text: undefined, voice: { duration: 5 } })?.backlog,
 		).toBeUndefined();

@@ -1,9 +1,15 @@
 import type { Context } from "grammy";
-import type { MessageEntity, Update } from "grammy/types";
+import type { Message, MessageEntity, Update } from "grammy/types";
+import { classifyFollowingMedia } from "../../ai/classifiers.ts";
+import { isBotOff, isSleepingHour } from "../../bot-state.ts";
 import type { BurstKey } from "../../chat-update-queue.ts";
 import { isBotConfigured } from "../../config.ts";
+import { log } from "../../logger.ts";
+import { withDeadline } from "../../operation-deadline.ts";
 import { capabilities } from "../../prompt/modes.ts";
 import { extractPublicWebUrl } from "../../web-content.ts";
+import { imageDocumentMimeType } from "./images.ts";
+import type { UpdateInbox } from "./inbox.ts";
 import {
 	detectMentionType,
 	shouldTranscribePassiveGroupVoice,
@@ -18,10 +24,24 @@ export function telegramBacklog(ctx: Context) {
 	return pendingTexts.get(ctx.update);
 }
 
+// A voice note can share a text key, but a photo or video cannot carry its audio.
+function followsOnlyText(pending: readonly Update[]) {
+	return pending.every((part) => !!part.message?.text);
+}
+
+function visualKind(message?: Message) {
+	if (message?.video || message?.video_note) return "video";
+	if (
+		message?.photo?.length ||
+		(!message?.animation && imageDocumentMimeType(message?.document))
+	)
+		return "photo";
+}
+
 export function telegramBurstKey(
 	ctx: Context,
 	pendingBefore = 0,
-): BurstKey | undefined {
+): BurstKey<Update> | undefined {
 	const m = ctx.message;
 	if (
 		!m?.from ||
@@ -43,10 +63,14 @@ export function telegramBurstKey(
 	)
 		return;
 	const group = m.chat.type !== "private";
+	const visual = capabilities.media && visualKind(m);
+	if (visual && (m.media_group_id || m.date < pendingBefore)) return;
+	const text = visual ? m.caption : m.text;
+	const entities = visual ? m.caption_entities : m.entities;
 	if (
-		m.text &&
-		(m.entities?.some((e) => e.type === "bot_command") ||
-			extractPublicWebUrl({ message: m }))
+		text &&
+		(entities?.some((e) => e.type === "bot_command") ||
+			extractPublicWebUrl({ message: { text, entities } }))
 	)
 		return;
 	// Stickers have no handler and should not split a pending conversation.
@@ -74,7 +98,7 @@ export function telegramBurstKey(
 	// part. Keep passive group voice routing and audio-file authorship intact.
 	const mixVoice = !group || mention === "reply";
 	let kind: string;
-	if (m.text) {
+	if (m.text || visual) {
 		kind = "text";
 	} else if (capabilities.media && m.voice) {
 		if (
@@ -94,7 +118,41 @@ export function telegramBurstKey(
 			kind,
 		]),
 		timestamp: m.date * 1000,
+		...(visual && { finalPart: followsOnlyText }),
 	};
+}
+
+// Timing only identifies candidates. Check the relationship without fetching
+// any media or transferring a preceding mention to an independent group post.
+export async function telegramTurns(
+	updates: Update[],
+	inbox: UpdateInbox,
+): Promise<Update[][]> {
+	const file = updates.at(-1);
+	const message = file?.message;
+	const media = visualKind(message);
+	if (updates.length < 2 || !file || !message || !media) return [updates];
+	const pending = inbox.pendingBatch(updates);
+	if (pending.length < 2 || pending.at(-1) !== file) return [pending];
+	const previous = pending.slice(0, -1);
+	if (!isBotOff() && (message.chat.type === "private" || !isSleepingHour())) {
+		const text = previous.map((part) => part.message?.text).join("\n");
+		const related = await withDeadline("attachment context", 5000, () =>
+			classifyFollowingMedia(
+				text,
+				media,
+				message.caption,
+				message.reply_to_message?.text,
+			),
+		).catch(() => {
+			log.warn(
+				"[updates] Attachment context unavailable, processing separately",
+			);
+			return false;
+		});
+		if (related) return [pending];
+	}
+	return [previous, [file]];
 }
 
 export function combineTelegramUpdates(
@@ -127,10 +185,12 @@ export function combineTelegramUpdates(
 	let content = "";
 	const entities: MessageEntity[] = [];
 	for (const { message: part } of batch) {
-		const fragment = text ? part?.text : part?.caption;
+		const fragment = part?.text ?? part?.caption;
 		if (!fragment) continue;
 		if (content) content += "\n";
-		for (const entity of (text ? part?.entities : part?.caption_entities) ?? [])
+		for (const entity of (part?.text
+			? part.entities
+			: part?.caption_entities) ?? [])
 			entities.push({ ...entity, offset: content.length + entity.offset });
 		content += fragment;
 	}
@@ -140,7 +200,7 @@ export function combineTelegramUpdates(
 	} else {
 		message.caption = content || undefined;
 		message.caption_entities = entities;
-		audioParts.set(combined, batch);
+		if (message.voice || message.audio) audioParts.set(combined, batch);
 	}
 	return combined;
 }
