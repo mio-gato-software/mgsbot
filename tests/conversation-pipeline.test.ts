@@ -1376,6 +1376,92 @@ test("a spontaneous group reply cannot interpret or execute agenda actions", asy
 	expect(spies.replies.map((reply) => reply.text)).toEqual(["Hola, Ana"]);
 });
 
+test("a group selfie stays in character through the principle check, delivery and follow-up", async () => {
+	const room = ++chatId;
+	const buffer = await loadSensory(room);
+	buffer.allowPhotoRequest = true;
+	await saveSensory(buffer);
+	const services = dependencies();
+	services.assemble = defaultConversationDependencies.assemble;
+	services.getGroupReplyFallback = undefined;
+	const weather = spyOn(weatherCurrent, "render").mockReturnValue(null);
+	const background = spyOn(ai, "generateBackgroundResponse").mockResolvedValue(
+		'{"actions":[]}',
+	);
+	const chat = spyOn(services, "generate")
+		.mockResolvedValueOnce(
+			"¡Con bufanda! [IMAGE_SELF: skating on a frozen lake]",
+		)
+		.mockResolvedValueOnce("¡Esa soy yo!");
+	services.send = (options) =>
+		sendResponse(options, {
+			...defaultResponseDependencies,
+			baseImage: () => "character.jpg",
+			generateImage: async () => Buffer.from("photo"),
+		});
+	const previous = {
+		ALLOWED_GROUP_ID: process.env.ALLOWED_GROUP_ID,
+		ENABLE_COMMITMENTS: process.env.ENABLE_COMMITMENTS,
+		IMAGE_PROVIDER: process.env.IMAGE_PROVIDER,
+	};
+	process.env.ALLOWED_GROUP_ID = String(room);
+	process.env.ENABLE_COMMITMENTS = "true";
+	process.env.IMAGE_PROVIDER = "openai";
+	try {
+		const turns = [
+			[1, "¿Nos enseñas cómo te verías patinando sobre el lago?"],
+			[3, "Entonces la de los patines eres tú, ¿verdad?"],
+		] as const;
+		for (const [messageId, text] of turns) {
+			const { ctx } = makeMockContext({
+				chatType: "group",
+				chatId: room,
+				messageId,
+				text,
+			});
+			if (messageId === 1)
+				ctx.replyWithPhoto = async () =>
+					({
+						message_id: 2,
+						date: 12345,
+						photo: [{ file_id: "skating" }],
+					}) as never;
+			await processConversation(
+				ctx,
+				text,
+				"Ada",
+				{ mentionType: "name" },
+				services,
+			);
+			expect((await loadSensory(room)).allowPhotoRequest).toBe(false);
+		}
+		expect(background).toHaveBeenCalledTimes(2);
+		for (const [system] of background.mock.calls) {
+			expect(system).toContain(
+				"Never use principleRefusal to dispute a fictional setting",
+			);
+			expect(system).toContain(
+				"Being a bot without a physical body is no reason to refuse a portrait",
+			);
+		}
+		expect(chat.mock.calls[0]?.[0]).toContain("[IMAGE_SELF:");
+		const [system, history] = chat.mock.calls[1] ?? [];
+		expect(system).toContain("without disclaimers, apologies or retractions");
+		expect(system).toContain("after that selfie");
+		expect(system).not.toContain("[IMAGE_SELF:");
+		expect(history?.at(-2)?.content).toContain(
+			"[Selfie sent: skating on a frozen lake]",
+		);
+	} finally {
+		weather.mockRestore();
+		background.mockRestore();
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
+});
+
 test("queued reminders are compared with the delivered request before chat generation", async () => {
 	const id = ++chatId;
 	const buffer = await loadSensory(id);

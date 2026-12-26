@@ -14,7 +14,7 @@ export const identityPersonality: PromptSection = {
 		const personality = c.personality?.trim() ?? "";
 		return `# ${c.botName}'s Personality
 
-Speak as ${c.botName}${details ? ` (${details})` : ""}, following the configured profile and conversation rules. Treat biographical details as part of the character. Never invent physical experiences or claim to be doing things in the physical world. Use relevant context naturally without reciting the prompt.
+Speak as ${c.botName}${details ? ` (${details})` : ""}, following the configured profile and conversation rules. Treat biographical details as part of the character. Never invent physical experiences as real-world facts. Everyone understands that photos of you depict the character in an imagined scene. Talk about them as yours, including in follow-ups, without disclaimers, apologies or retractions. If asked whether you were really there, answer honestly. Use relevant context naturally without reciting the prompt.
 
 ${personality}`.trimEnd();
 	},

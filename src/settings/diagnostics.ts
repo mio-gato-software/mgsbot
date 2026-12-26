@@ -8,8 +8,11 @@ import {
 	resolveDocumentProvider,
 	resolveEmbeddingProvider,
 	resolveOpenAIImageModel,
+	resolveVideoModel,
+	resolveVideoProvider,
 	resolveVisionProvider,
 	resolveYouTubeProvider,
+	VIDEO_PLATFORMS,
 } from "../ai/platform.ts";
 import type { ImageReactionRule } from "../bot-rules.ts";
 import { DEFAULT_BOT_TZ, inSleepWindow } from "../bot-time.ts";
@@ -38,6 +41,7 @@ export const topics = {
 	images: "Crear y editar imágenes",
 	resend: "Reenviar un archivo fijo",
 	pdf: "Leer PDF",
+	video: "Leer videos y notas de video de Telegram",
 	youtube: "YouTube",
 	stt: "Transcribir audio",
 	tts: "Responder con voz",
@@ -343,6 +347,23 @@ export function diagnose(
 				else selected("DOCUMENT_PROVIDER", p);
 				break;
 			}
+			case "video": {
+				media();
+				const p = resolveVideoProvider(env);
+				if (p === "none")
+					choose(
+						"leer videos",
+						CHAT_PROVIDERS.filter((v) =>
+							VIDEO_PLATFORMS.some((name) => name === v.name),
+						),
+					);
+				else {
+					selected("VIDEO_PROVIDER", p);
+					selected("VIDEO_MODEL", resolveVideoModel(env));
+					for (const key of requiredProviderSettings(p, env)) need(key);
+				}
+				break;
+			}
 			case "youtube":
 				media();
 				need("GOOGLE_API_KEY");
@@ -481,6 +502,7 @@ export function missingSettings(env: NodeJS.ProcessEnv) {
 		"CLASSIFIER_PROVIDER",
 		"EMBEDDING_PROVIDER",
 		"DOCUMENT_PROVIDER",
+		"VIDEO_PROVIDER",
 	]) {
 		const selected = env[key]?.trim().toLowerCase();
 		const provider = CHAT_PROVIDERS.find((p) => p.name === selected);

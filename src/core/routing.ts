@@ -7,6 +7,7 @@ export interface ReplyContext {
 	senderName: string;
 	content: string;
 	isBot: boolean;
+	video?: boolean;
 }
 
 interface ClassifierReplyContext {
@@ -118,10 +119,16 @@ export function mediaRouteFromDecision(
 	if (mentionType !== "none" || decision?.action !== "respond")
 		return { mentionType };
 	if (decision.addressing === "direct") return { mentionType: "name" };
-	if (ctx.replyContext || ctx.forwarded) return { mentionType };
-	if (decision.addressing === "continuation")
+	if (ctx.forwarded) return { mentionType };
+	// A speaker can point back to their own clip to answer the bot's request.
+	// Only a model-confirmed continuation can use that reference implicitly.
+	if (
+		decision.addressing === "continuation" &&
+		(!ctx.replyContext ||
+			(ctx.replyContext.video && ctx.replyTargetIsSameSpeaker))
+	)
 		return { mentionType, groupContinuation: true };
-	if (decision.addressing === "group_question")
+	if (!ctx.replyContext && decision.addressing === "group_question")
 		return { mentionType, groupQuestion: true };
 	return { mentionType };
 }

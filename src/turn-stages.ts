@@ -13,7 +13,7 @@ export interface TurnInput {
 	userId?: number;
 	username?: string;
 	messageId?: MessageId;
-	source: "authored" | "transcript" | "forwarded";
+	source: "authored" | "transcript" | "forwarded" | "reference";
 	directUserText?: string;
 	storedUserContent: string;
 	replyContext?: RequestIdentity["replyContext"];
@@ -42,7 +42,7 @@ export function routeTurn(
 		agenda &&
 		!options.groupAutoReply &&
 		!options.groupQuestion &&
-		turn.source !== "forwarded" &&
+		(turn.source === "authored" || turn.source === "transcript") &&
 		turn.userId &&
 		turn.messageId !== undefined
 	)

@@ -73,5 +73,5 @@ export async function getImageWeatherInstruction(): Promise<string> {
 	const imageWeather = await getDailyWeatherForImage();
 	if (!imageWeather) return "";
 	const weatherContext = await getCurrentWeatherContext();
-	return `\n\n**Current weather:** ${weatherContext}. If your scene is outdoors (beach, park, street, terrace, pool, garden, balcony, window with an outside view), incorporate this weather visually in the prompt: sky, lighting, rain if it applies, etc. Don't mention it in text, just show it. For fully interior scenes with no outside view, ignore the weather.`;
+	return `\n\n**Current weather:** ${weatherContext}. For an outdoor view in a local scene of your choice, show these conditions through sky, lighting or rain. Skip this guidance when the user specifies a setting or weather. Don't mention the weather in the caption.`;
 }

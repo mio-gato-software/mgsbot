@@ -9,6 +9,12 @@ Living document. Rules:
 
 ## Pending
 
+### Verify video delivery through the Telegram client and live Gemini analysis
+
+- **Why** — The OpenAI reader recognized visual changes and sound in a synthetic clip. Automated tests simulate Telegram updates and Gemini responses.
+- **What to do** — Use a private test bot, an isolated store and a Gemini account with video access. Try an MP4 longer than two minutes with a spoken phrase and a visible change. Check a group caption, a reply to the bot, a short clarification quoting the clip and a round video note. Verify that unrelated group posts trigger no uploads. Keep test records private.
+- **Size** — Small with test accounts ready. Added 2026-12-26.
+
 ### Measure sustained AOT usage with a test account
 
 - **Why** — The [release benchmark](docs/deployment.md#reading-the-benchmark) measures synthetic console traffic. It cannot establish long-running memory use or delivery latency with live providers.

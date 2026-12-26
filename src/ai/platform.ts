@@ -21,6 +21,9 @@ type EnvMap = NodeJS.ProcessEnv;
 export type AiPlatform = ChatProviderName;
 export const EMBEDDING_PLATFORMS = ["openai", "gemini"] as const;
 const imagePlatforms = IMAGE_PROVIDERS.map((provider) => provider.name);
+export const VIDEO_PLATFORMS = ["openai", "gemini"] as const;
+export const DEFAULT_OPENAI_VIDEO_MODEL = "gpt-6.3-astra";
+export const DEFAULT_GEMINI_VIDEO_MODEL = "gemini-3.6-flash";
 export const DOCUMENT_PLATFORMS = [
 	"openai",
 	"gemini",
@@ -185,6 +188,29 @@ export function resolveVisionProvider(
 	env: EnvMap = process.env,
 ): SupportProviderName {
 	return resolveSupportProvider(env, "VISION_PROVIDER", resolveAiPlatform(env));
+}
+
+export function resolveVideoProvider(env: EnvMap = process.env) {
+	return (
+		selectedPlatform(env, "VIDEO_PROVIDER", VIDEO_PLATFORMS) ??
+		defaultPlatformFor(env, VIDEO_PLATFORMS) ??
+		"none"
+	);
+}
+
+export function resolveVideoModel(env: EnvMap = process.env): string {
+	const provider = resolveVideoProvider(env);
+	if (provider === "none") return "none";
+	return (
+		envString(env, "VIDEO_MODEL") ??
+		(provider === "openai"
+			? DEFAULT_OPENAI_VIDEO_MODEL
+			: DEFAULT_GEMINI_VIDEO_MODEL)
+	);
+}
+
+export function resolveVideoMaxSeconds(env: EnvMap = process.env) {
+	return Number(envString(env, "VIDEO_MAX_DURATION_SECONDS") ?? 300);
 }
 
 export function resolveDocumentProvider(env: EnvMap = process.env) {

@@ -106,15 +106,24 @@ When `AI_PLATFORM` is unset, the bot sends the owner a private startup alert on 
 | Intent and routing | `CLASSIFIER_PROVIDER`, `CLASSIFIER_MODEL` | DeepSeek uses Flash for structured decisions. Other platforms default to `openai-decisions` with an OpenAI key. Select `typesafe` with `TYPESAFE_API_KEY` for Jev. Richer interpretation can use generation models |
 | Semantic search | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIM` | OpenAI uses `text-embedding-3-large`, Gemini uses `gemini-embedding-2`. Both default to 768 dimensions. Changing these can trigger a billable rebuild at startup. Review `AUTO_REEMBED` first |
 | Photo analysis and PDFs | `VISION_PROVIDER`, `VISION_MODEL`, `DOCUMENT_PROVIDER`, `DOCUMENT_MODEL` | Photos go straight to chat when the selected vision provider and model match. Otherwise chat receives a description. PDF adapters support OpenAI, Gemini, DeepSeek, fal, OpenRouter and Anthropic. YouTube analysis requires Gemini and `GOOGLE_API_KEY` |
+| Telegram videos and video notes | `VIDEO_PROVIDER`, `VIDEO_MODEL`, `VIDEO_MAX_DURATION_SECONDS` | [Analyze clips](#analyze-telegram-videos) with OpenAI GPT-6.3 Astra or Gemini, independently of chat and photo analysis |
 | Speech recognition | `STT_PROVIDER` | Selects the platform first, then OpenAI, Gemini, DeepSeek, fal, Lemonfox. Skips DeepSeek for unsupported MIME types or files over 8 MiB. Explicit selection restricts uploads to one provider |
 | Voice replies | `TTS_PROVIDER` | Automatic priority is OpenAI, ElevenLabs, Inworld, Lemonfox, fal, Cartesia. Check voice IDs in the sample |
 | Generated photos | `IMAGE_PROVIDER` | OpenAI, Gemini or fal. OpenAI defaults to `gpt-image-2.6-sunburst`. [Visual reactions](#configure-sarcastic-image-reactions) require direct OpenAI |
+
+### Analyze Telegram videos
+
+Send a Telegram video or round video note in a private chat. Add a caption or reply to the original clip with a question. Each explicit reply can trigger a new analysis and charge. In a group, mention the bot in the caption or reply to a bot message with the clip. You can also point back to your own clip when the bot asks which one you meant. Passive posts contribute only a marker and any caption. Simple mode skips media.
+
+Set `VIDEO_PROVIDER=openai` with `OPENAI_API_KEY` for [GPT-6.3 Astra](https://developers.openai.com/api/docs/guides/tools-video-understanding), or `VIDEO_PROVIDER=gemini` with `GOOGLE_API_KEY` for [Gemini](https://ai.google.dev/gemini-api/docs/video-understanding). Leave `VIDEO_MODEL` unset to use `gpt-6.3-astra` or `gemini-3.6-flash` respectively. You can override the Gemini default with a video-capable model. Automatic selection follows a compatible platform, then available OpenAI and Google keys in that order. A failed analysis stays with the selected provider. YouTube links still use Gemini separately.
+
+Clips are limited to 20 MiB and 300 seconds (five minutes) by default. Set `VIDEO_MAX_DURATION_SECONDS` to a positive integer to change the duration limit. The bot processes the MP4 in memory. It sends Gemini inline data or uploads a temporary file for OpenAI hosted video reads, requests deletion after analysis and sets a one-hour expiry. The chat provider receives text notes about the images and audio. Those notes can enter conversation history. Only the user's own caption or text reply can authorize agenda changes.
 
 ### Use DeepSeek Flash
 
 With only `DEEPSEEK_API_KEY` set, Flash handles conversations, structured decisions, background memory work, [photos](https://api-docs.deepseek.com/guides/vision/) and [PDFs](https://api-docs.deepseek.com/guides/document_parsing/). Remove an old `DEEPSEEK_MODEL` override or set it to `deepseek-flash`. If Flash reports that the entire PDF is unreadable, the bot retries once with text-only parsing. This can incur a second charge. It requests deletion of each upload after analysis and sets a one-hour expiration. [Voice transcription](https://api-docs.deepseek.com/guides/asr/) accepts Ogg Opus or 16-bit PCM WAV up to 120 seconds and 8 MiB.
 
-Memory retrieval still uses text, participants and dates. Vector search and similarity-based deduplication pause without an embedding provider. Existing vectors stay on disk. When you add a provider, review `AUTO_REEMBED` before restarting. Image generation and editing, voice replies and YouTube analysis require other providers.
+Memory retrieval still uses text, participants and dates. Vector search and similarity-based deduplication pause without an embedding provider. Existing vectors stay on disk. When you add a provider, review `AUTO_REEMBED` before restarting. Image generation and editing, voice replies, Telegram video analysis and YouTube analysis require other providers.
 
 For a mixed installation, configure the corresponding keys and set only the overrides you need. This example keeps Flash for chat, decisions and PDF analysis, sends photos to Gemini, generates images with fal and uses OpenAI for embeddings.
 
@@ -167,7 +176,7 @@ Edit `bot_rules.json` to set arrays of strings named `customInstructions`, `styl
 
 In character mode, group tags, direct replies and calls by name reach the model even when the best response is silence. The model uses the recent exchange and `groupRules` to decide whether to join, answer, react or decline. It can let a conversation end or ignore repeated pressure while still answering a short clarification. Remove any custom rule requiring an acknowledgment on every mention if you want this behavior. Private conversations omit `groupRules`.
 
-For character photos, add `base.png`, `base.jpg` or `base.jpeg` to the store. The normal schedule allows a weekly photo. In the owner's DM, `/allowphotorequest` grants one request and `/allowphotorequest group` targets the group. `FULL_ACCESS_MODE=true` enables unrestricted photo requests. A user can also ask for an edit to an attached photo or refer to a recent one.
+For character photos, add `base.png`, `base.jpg` or `base.jpeg` to the store. The bot treats selfies as portraits of its character in the requested scene. It can talk about a portrait in character and answer honestly if asked whether the scene actually happened. The normal schedule allows a weekly photo. In the owner's DM, `/allowphotorequest` grants one request and `/allowphotorequest group` targets the group. `FULL_ACCESS_MODE=true` enables unrestricted photo requests. A user can also ask for an edit to an attached photo or refer to a recent one.
 
 ### Configure sarcastic image reactions
 

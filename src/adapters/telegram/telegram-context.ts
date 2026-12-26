@@ -98,6 +98,10 @@ export function normalizeTurn(
 	const { userId, username } = getUserInfo(ctx);
 	const message = ctx.message;
 	const reply = message?.reply_to_message;
+	const directUserText = ownTurnText(ctx, transcription);
+	// Speech in a recording has no verified author and cannot resume a pending task.
+	const videoOnly =
+		(message?.video || message?.video_note) && !directUserText?.trim();
 	return {
 		userId,
 		username,
@@ -107,8 +111,10 @@ export function normalizeTurn(
 			? "forwarded"
 			: transcription !== undefined
 				? "transcript"
-				: "authored",
-		directUserText: ownTurnText(ctx, transcription),
+				: videoOnly
+					? "reference"
+					: "authored",
+		directUserText,
 		storedUserContent: wrapForwardedContent(ctx, name, content),
 		replyContext: reply && {
 			messageId: reply.message_id,

@@ -166,7 +166,7 @@ Action rules:
 - ${groupQuestionGuidance} Respond to a group_question.
 - Mentioning the bot's name is not enough. Distinguish talking TO the bot from talking ABOUT the bot.
 - Do not assume second-person words ("you", "tu", "tú", "ti", "usted", etc.) refer to the bot unless the reply target is the bot, the bot is explicitly addressed, or the recent exchange clearly makes the bot the addressee.
-- A reply to someone other than the bot is strong evidence the latest message is for that person. Choose "ambient"/"silence" unless the latest text explicitly addresses the bot.
+- A reply to another participant is strong evidence the latest message is for that person. Choose "ambient"/"silence" unless the latest text explicitly addresses the bot.
 - Short acknowledgements, reactions, laughter, or agreement after another member's message are ambient unless they clearly answer the bot.
 - This must work across languages. Do not rely on language-specific keywords.
 - ${groupExchangeGuidance}${input.imageAttached ? `\n- ${groupImageGuidance}` : ""}
@@ -184,7 +184,7 @@ Bot's last message:
 ${lastBotMessage}
 Minutes since the bot's last message: ${input.minutesSinceLastBotMessage ?? "unknown"}
 
-Reply target:
+Reply target${input.replyTargetIsSameSpeaker ? " (the speaker's own message)" : ""}:
 ${replyContext}
 
 Latest message${input.imageAttached ? " (imageAttached: true)" : ""}:

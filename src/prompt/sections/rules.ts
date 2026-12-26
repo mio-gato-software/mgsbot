@@ -22,7 +22,7 @@ function behaviorBullets(ctx: PromptContext) {
 }
 
 const PHOTO_BULLET =
-	"If asked for a photo, dodge it gracefully, unless the system requests it (weekly image or explicit allowed request).";
+	"If asked for a photo that requires a new character portrait, decline gracefully.";
 
 const groupParticipation = [
 	"Participate as a regular member of the group. Follow your configured character and group rules. Being tagged, named or replied to does not require an answer or compliance.",
@@ -59,7 +59,11 @@ export const rulesBehavior: PromptSection = {
 			bullets.push(
 				"You can analyze attached photos. Image generation and editing are unavailable. Do not offer to send images or emit image markers.",
 			);
-		else if (!ctx.mode.fullAccess) {
+		else if (
+			!ctx.mode.fullAccess &&
+			!ctx.allowPhotoRequest &&
+			!ctx.shouldGenerateImage
+		) {
 			bullets.push(PHOTO_BULLET);
 		}
 		bullets.push(...(customRules.customInstructions ?? []));

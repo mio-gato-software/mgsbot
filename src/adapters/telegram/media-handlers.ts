@@ -25,7 +25,7 @@ import { telegramNetworkError } from "./network-error.ts";
 
 export { MAX_TEXT_ATTACHMENT_BYTES, readTextAttachmentBytes };
 
-const MAX_TELEGRAM_MEDIA_BYTES = 20 * 1024 * 1024;
+export const MAX_TELEGRAM_MEDIA_BYTES = 20 * 1024 * 1024;
 
 export async function downloadAndTranscribe(
 	ctx: Context,
@@ -83,7 +83,7 @@ function mediaDownloadErrorDetails(error: unknown): string {
 export async function downloadTelegramMedia(
 	getFile: () => ReturnType<Context["getFile"]>,
 	botToken: string,
-	kind: "audio" | "image" | "PDF" | "text" | "animation",
+	kind: "audio" | "image" | "PDF" | "text" | "animation" | "video",
 ): Promise<{ remotePath: string; buffer: Buffer }> {
 	const maxBytes =
 		kind === "text" ? MAX_TEXT_ATTACHMENT_BYTES : MAX_TELEGRAM_MEDIA_BYTES;

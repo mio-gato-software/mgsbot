@@ -11,6 +11,7 @@ import {
 	DEEPSEEK_FLASH,
 	DEFAULT_OPENAI_STT_MODEL,
 	DEFAULT_OPENAI_TTS_MODEL,
+	DEFAULT_OPENAI_VIDEO_MODEL,
 	DOCUMENT_PLATFORMS,
 	EMBEDDING_PLATFORMS,
 	hasAnyAiKey,
@@ -27,10 +28,14 @@ import {
 	resolveDocumentProvider,
 	resolveEmbeddingModel,
 	resolveEmbeddingProvider,
+	resolveVideoMaxSeconds,
+	resolveVideoModel,
+	resolveVideoProvider,
 	resolveVisionModel,
 	resolveVisionProvider,
 	supportProviderHasKey,
 	useChatVision,
+	VIDEO_PLATFORMS,
 } from "./ai/platform.ts";
 
 type EnvMap = NodeJS.ProcessEnv;
@@ -197,6 +202,7 @@ export const PROVIDER_CHOICES = {
 	CLASSIFIER_PROVIDER: [...AI_PLATFORMS, "typesafe", "openai-decisions"],
 	VISION_PROVIDER: AI_PLATFORMS,
 	DOCUMENT_PROVIDER: DOCUMENT_PLATFORMS,
+	VIDEO_PROVIDER: VIDEO_PLATFORMS,
 	IMAGE_PROVIDER: IMAGE_PROVIDER_NAMES,
 	EMBEDDING_PROVIDER: EMBEDDING_PLATFORMS,
 	STT_PROVIDER: STT_PROVIDER_NAMES,
@@ -262,6 +268,9 @@ const CORE_ENV_VARS = [
 	"AUTO_REEMBED",
 	"VISION_PROVIDER",
 	"VISION_MODEL",
+	"VIDEO_MODEL",
+	"VIDEO_PROVIDER",
+	"VIDEO_MAX_DURATION_SECONDS",
 	"DOCUMENT_MODEL",
 	"DOCUMENT_PROVIDER",
 	"YOUTUBE_PROVIDER",
@@ -611,6 +620,26 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 		errors.push(
 			`AI_PLATFORM=${platform} requires ${requiredProviderSettings(platform, providerEnv).join(" and ")}.`,
 		);
+	const duration = resolveVideoMaxSeconds(env);
+	if (!Number.isSafeInteger(duration) || duration <= 0)
+		errors.push("VIDEO_MAX_DURATION_SECONDS must be a positive integer.");
+	const video = resolveVideoProvider(providerEnv);
+	if (video === "none")
+		warnings.push("Telegram video analysis is unavailable.");
+	if (
+		video === "openai" &&
+		resolveVideoModel(env) !== DEFAULT_OPENAI_VIDEO_MODEL
+	)
+		errors.push(
+			`OpenAI video analysis requires VIDEO_MODEL=${DEFAULT_OPENAI_VIDEO_MODEL} or no override.`,
+		);
+	if (
+		video === "gemini" &&
+		resolveVideoModel(env) === DEFAULT_OPENAI_VIDEO_MODEL
+	)
+		errors.push(
+			"Use a Gemini video model or remove VIDEO_MODEL when VIDEO_PROVIDER=gemini.",
+		);
 	if (resolveDocumentProvider(providerEnv) === "none")
 		warnings.push("PDF analysis is unavailable.");
 	if (!imageProvider)
@@ -694,6 +723,11 @@ export function validateProviderConfiguration(env: EnvMap = process.env): {
 			label: "Vision",
 			name: "VISION_PROVIDER",
 			provider: providerEnv.VISION_PROVIDER,
+		},
+		{
+			label: "Telegram videos",
+			name: "VIDEO_PROVIDER",
+			provider: providerEnv.VIDEO_PROVIDER,
 		},
 		{
 			label: "Documents",
@@ -832,6 +866,7 @@ export function formatProviderStartupSummary(
 ): string[] {
 	const chat = resolveChatProviderName(env);
 	const chatModel = resolveChatModel(chat, env);
+	const videoProvider = resolveVideoProvider(env);
 	const documentProvider = resolveDocumentProvider(env);
 	const visionModel = useChatVision({ name: chat, model: chatModel }, env)
 		? chatModel
@@ -855,6 +890,7 @@ export function formatProviderStartupSummary(
 		`[startup] Chat provider: ${chat}${chatTransport}`,
 		`[startup] Chat model: ${chatModel}`,
 		`[startup] Vision: ${resolveVisionProvider(env)} (${visionModel})`,
+		`[startup] Telegram videos: ${videoProvider}${videoProvider === "none" ? "" : ` (${resolveVideoModel(env)}, ${resolveVideoMaxSeconds(env)}s max)`}`,
 		`[startup] PDFs: ${documentProvider}${documentProvider === "none" ? "" : ` (${resolveDocumentModel(env)})`}`,
 		`[startup] Embeddings: ${resolveEmbeddingProvider(env)}`,
 		`[startup] Background: ${resolveBackgroundProvider(env)}`,
@@ -908,6 +944,7 @@ export function formatProviderCommandStatus(
 		`- STT: ${stt} (STT_PROVIDER)`,
 		`- TTS: ${tts} (TTS_PROVIDER)`,
 		`- Visión: ${resolveVisionProvider(env)} (VISION_PROVIDER)`,
+		`- Videos: ${resolveVideoProvider(env)} (${resolveVideoModel(env)}, VIDEO_PROVIDER)`,
 		`- PDF: ${resolveDocumentProvider(env)} (DOCUMENT_PROVIDER)`,
 		`- Embeddings: ${resolveEmbeddingProvider(env)} (EMBEDDING_PROVIDER)`,
 		`- Segundo plano: ${resolveBackgroundProvider(env)} (${resolveBackgroundModel(env)})`,

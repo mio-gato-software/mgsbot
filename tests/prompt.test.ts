@@ -196,6 +196,41 @@ describe("assembled character prompt", () => {
 		},
 	);
 
+	test.each([true, false])(
+		"permitted character photos depict the requested scene (full access %s)",
+		async (fullAccess) => {
+			const prompt = await render({
+				...group,
+				allowPhotoRequest: !fullAccess,
+				mode: { simpleAssistant: false, fullAccess, tutor: false },
+				userAttachedImage: true,
+			});
+			expect(prompt).toContain(
+				"a photo or selfie of you depicts your character",
+			);
+			expect(prompt).toContain("[IMAGE_SELF:");
+			expect(prompt).toContain(
+				"your configured character in the requested scene",
+			);
+			expect(prompt).toContain(
+				"Never reuse an old user photo as your own identity",
+			);
+			expect(prompt).not.toContain("decline gracefully");
+			expect(prompt).not.toContain("sustain the illusion");
+		},
+	);
+
+	test("discussing a character photo needs neither new photo permission nor a retraction", async () => {
+		const prompt = await render({ ...group, userAttachedImage: true });
+		expect(prompt).toContain("without disclaimers, apologies or retractions");
+		expect(prompt).toContain(
+			"If asked whether you were really there, answer honestly",
+		);
+		expect(prompt).toContain("decline gracefully");
+		expect(prompt).not.toContain("IMAGE_SELF");
+		expect(prompt).toContain("[IMAGE_EDIT:");
+	});
+
 	for (const chat of ["private", "group"]) {
 		const context = chat === "group" ? group : {};
 		for (const setting of ["moderate", "high", "disabled"]) {

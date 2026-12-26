@@ -33,6 +33,7 @@ import {
 import type { SettingsPanel } from "./settings.ts";
 import { processSetupConversation } from "./setup.ts";
 import { audioFailureReply } from "./telegram-delivery.ts";
+import { handleVideo } from "./video.ts";
 import { registerVoiceHandlers } from "./voice.ts";
 
 const ALLOWED_GROUP_ID = Number(process.env.ALLOWED_GROUP_ID);
@@ -139,6 +140,10 @@ export function registerHandlers(bot: Bot, panel?: SettingsPanel): void {
 	// Voice messages and audio files
 	registerVoiceHandlers(bot, botToken);
 
+	bot.on(["message:video", "message:video_note"], (ctx) =>
+		handleVideo(ctx, botToken, ctx.message),
+	);
+
 	// Photos
 	registerPhotoHandler(bot, botToken);
 
@@ -175,9 +180,13 @@ export function registerHandlers(bot: Bot, panel?: SettingsPanel): void {
 			media: async (mediaRoute) => {
 				const { mentionType } = mediaRoute;
 				const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
-				// Reply-to-audio/photo/document: process media from the replied message
+				// Process media from the replied message.
 				if (!isSimpleAssistantMode) {
 					const replyMsg = ctx.message.reply_to_message;
+					if (replyMsg?.video || replyMsg?.video_note) {
+						await handleVideo(ctx, botToken, replyMsg, mediaRoute);
+						return true;
+					}
 					const replyVoice = replyMsg?.voice;
 					const replyAudio = replyMsg?.audio;
 					const replyImageIsFromBot = !!getRepliedBotImage(ctx);

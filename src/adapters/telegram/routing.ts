@@ -35,6 +35,10 @@ function getReplyMessageContent(ctx: Context): string | undefined {
 	const replyMsg = ctx.message?.reply_to_message;
 	if (!replyMsg) return undefined;
 	if (replyMsg.text?.trim()) return replyMsg.text.trim();
+	if (replyMsg.video || replyMsg.video_note) {
+		const label = replyMsg.video ? "[video]" : "[video note]";
+		return [label, replyMsg.caption?.trim()].filter(Boolean).join(" ");
+	}
 	if (replyMsg.caption?.trim()) return replyMsg.caption.trim();
 	if (replyMsg.photo?.length) return "[photo]";
 	if (replyMsg.voice) return "[voice message]";
@@ -59,6 +63,7 @@ export function getTelegramReplyContext(
 		senderName: getTelegramUserName(replyMsg.from),
 		content,
 		isBot: replyMsg.from?.id === botId,
+		...((replyMsg.video || replyMsg.video_note) && { video: true }),
 	};
 }
 
