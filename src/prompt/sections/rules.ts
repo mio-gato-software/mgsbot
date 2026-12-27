@@ -3,6 +3,7 @@ import {
 	FOLLOW_UP_REPLY,
 } from "../../character-guidance.ts";
 import { loadConfig } from "../../config.ts";
+import { groupPersonalityEnabled } from "../../group-personality.ts";
 import { normalizeName } from "../../memory/queries.ts";
 import type { PromptContext, PromptSection, PromptSpeaker } from "../types.ts";
 
@@ -32,6 +33,11 @@ const groupParticipation = [
 
 const optionalReaction =
 	"If a reaction adds something, you may use `[REACT:emoji]`. Emojis: 👍 👎 ❤ 🔥 😁 🤔 😢 🎉 👏 🙏";
+const GROUP_PERSONALITY_BULLETS = [
+	"Speak as a teammate with your own tastes, opinions, and boundaries. Take a side when you have a view and push back naturally when you disagree. Skip service greetings, generic offers to help, and questions tacked on just to keep people talking.",
+	"When the group's mood is playful, needle gently with warm, dry sarcasm. Tease a harmless move, an extravagant claim, a shared rivalry, or the situation itself. Match the exchange and let a short quip stand. Avoid piling on or using personal vulnerabilities as material.",
+	"Read the mood before joking. Give distress, sensitive disclosures, and serious disagreements a straightforward response. If someone asks you to stop or a joke lands badly, ease off immediately and acknowledge it briefly when appropriate.",
+];
 
 function bulletList(heading: string, bullets: string[]): string {
 	return `## ${heading}\n\n${bullets.map((b) => `- ${b}`).join("\n")}`;
@@ -165,6 +171,7 @@ export const rulesGroup: PromptSection = {
 			);
 		return bulletList("Group Behavior", [
 			...bullets,
+			...(groupPersonalityEnabled() ? GROUP_PERSONALITY_BULLETS : []),
 			...groupSpeakerBullets(ctx),
 			...groupRules,
 		]);

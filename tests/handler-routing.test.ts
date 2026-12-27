@@ -21,13 +21,16 @@ import * as media from "../src/adapters/telegram/media-handlers.ts";
 import { classifyGroupTurn } from "../src/adapters/telegram/routing.ts";
 import * as classifiers from "../src/ai/classifiers.ts";
 import { getOpenAIClient } from "../src/ai/openai-client.ts";
+import * as state from "../src/bot-state.ts";
 import * as config from "../src/config.ts";
+import * as autonomy from "../src/group-autonomy.ts";
 import {
 	canAutoReplyInGroup,
 	registerGroupAutoReply,
 	resetGroupState,
 } from "../src/group-state.ts";
 import { loadSensory, saveSensory } from "../src/memory/sensory.ts";
+import { worldContext } from "../src/world-context.ts";
 import { makeMockContext } from "./helpers/telegram-mock.ts";
 
 const BOT = { id: 42, username: "mgs_test_bot" };
@@ -840,4 +843,60 @@ describe("passive voice gating (subprocess, env overrides)", () => {
 			`[Voice message from Juan]: ${"x".repeat(20)} [truncated]`,
 		);
 	});
+});
+
+test("a declined link or quoted attachment does not start an external read", async () => {
+	const env = { ...process.env };
+	process.env.ENABLE_GROUP_PERSONALITY = "true";
+	const awake = spyOn(state, "isSleepingHour").mockReturnValue(false);
+	const on = spyOn(state, "isBotOff").mockReturnValue(false);
+	const decision = spyOn(autonomy, "resolveGroupRequest").mockResolvedValue({
+		kind: "decline",
+	});
+	const respond = spyOn(conversation, "processConversation").mockResolvedValue(
+		true,
+	);
+	const read = spyOn(worldContext, "read").mockResolvedValue(
+		"Unexpected web visit",
+	);
+	const download = spyOn(media, "downloadTextByFileId").mockResolvedValue(
+		"Unexpected attachment read",
+	);
+	try {
+		const handle = groupTextHandler();
+		for (const link of [true, false]) {
+			const { ctx } = makeMockContext({
+				chatType: "group",
+				chatId: -100765,
+				me: BOT,
+				text: link
+					? "¿Puedes mirar https://example.org/story?"
+					: "¿Me resumes ese archivo?",
+				replyToMessage: {
+					message_id: 5,
+					from: { id: BOT.id, is_bot: true },
+					document: link
+						? undefined
+						: { file_id: "example-document", file_name: "sample.txt" },
+				},
+			});
+			await handle(ctx);
+		}
+		expect(
+			decision.mock.calls.map(([, input]) => input.evidence?.kind),
+		).toEqual(["web", "text"]);
+		expect(respond).toHaveBeenCalledTimes(2);
+		for (const args of respond.mock.calls)
+			expect(args[3]?.groupRequestDecision).toEqual({ kind: "decline" });
+		expect(read).not.toHaveBeenCalled();
+		expect(download).not.toHaveBeenCalled();
+	} finally {
+		awake.mockRestore();
+		on.mockRestore();
+		decision.mockRestore();
+		respond.mockRestore();
+		read.mockRestore();
+		download.mockRestore();
+		process.env = env;
+	}
 });

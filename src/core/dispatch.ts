@@ -41,6 +41,7 @@ interface TextInput extends RoutingInput {
 	replyWithChatAction(action: ChatAction): Promise<unknown>;
 	respond(content: string, options: ConversationOptions): Promise<boolean>;
 	observe(content: string): Promise<void>;
+	preflightLink?(route: MediaRoute): Promise<boolean>;
 	media?(route: MediaRoute): Promise<boolean>;
 }
 export async function dispatchText(ctx: TextInput) {
@@ -98,6 +99,7 @@ export async function dispatchText(ctx: TextInput) {
 			await ctx.observe(replyAwareText);
 			return;
 		}
+		if (await ctx.preflightLink?.(mediaRoute)) return;
 		const question = sanitizeBracketText(yt.remainingText);
 		const analysis = await withChatAction(ctx, "typing", () =>
 			analyzeYouTube(yt.url, question || undefined),
@@ -123,6 +125,7 @@ export async function dispatchText(ctx: TextInput) {
 			return;
 		}
 
+		if (await ctx.preflightLink?.(mediaRoute)) return;
 		const evidence = await withChatAction(ctx, "typing", () =>
 			worldContext.read(ctx.chatId, webLink.url, "shared-link"),
 		);

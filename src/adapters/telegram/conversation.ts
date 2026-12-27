@@ -4,11 +4,13 @@ import type { TurnContext } from "../../contracts/messaging.ts";
 import {
 	type ConversationDependencies,
 	type ConversationOptions,
+	defaultConversationDependencies,
 	observeConversationTurn as observe,
 	processConversation as respond,
 } from "../../core/conversation.ts";
 import { processGroupBacklog } from "../../core/group-backlog.ts";
 import { telegramDelivery } from "./delivery.ts";
+import { restoreGroupFavorEvidence } from "./group-evidence.ts";
 import { getMessageImage, getRepliedBotImage } from "./images.ts";
 import {
 	buildReplyAwareTextContent,
@@ -64,7 +66,13 @@ export async function processConversation(
 	return respond(
 		telegramTurn(ctx, content, name, options.directUserText),
 		options,
-		dependencies,
+		{
+			...(dependencies ?? defaultConversationDependencies),
+			restoreGroupEvidence:
+				dependencies?.restoreGroupEvidence ??
+				((_turn, evidence, text) =>
+					restoreGroupFavorEvidence(ctx, evidence, text)),
+		},
 	);
 }
 

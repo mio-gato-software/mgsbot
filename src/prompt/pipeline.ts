@@ -4,6 +4,7 @@ import {
 	weatherCurrent,
 } from "./sections/activity.ts";
 import { characterPreferenceInstructions } from "./sections/character-preferences.ts";
+import { groupRelationship } from "./sections/group-relationship.ts";
 import { headerDatetime } from "./sections/header.ts";
 import { identityPersonality } from "./sections/identity.ts";
 import {
@@ -32,6 +33,7 @@ export const PIPELINE: ReadonlyArray<PromptSection> = [
 	rulesBehavior,
 	characterPreferenceInstructions,
 	rulesGroup,
+	groupRelationship,
 	rulesNewPerson,
 	headerDatetime,
 	personalityTraits,

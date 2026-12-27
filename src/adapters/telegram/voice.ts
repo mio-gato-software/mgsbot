@@ -18,6 +18,7 @@ import {
 	observeConversationTurn,
 	processConversation,
 } from "./conversation.ts";
+import { preflightGroupWork } from "./group-preflight.ts";
 import { downloadAndTranscribe } from "./media-handlers.ts";
 import {
 	buildPassiveVoiceContent,
@@ -214,6 +215,7 @@ export function registerVoiceHandlers(bot: Bot, botToken: string): void {
 			);
 			return;
 		}
+		if (await preflightGroupWork(ctx, route)) return;
 		let transcription: string;
 		try {
 			transcription = await withChatAction(ctx, "typing", () =>

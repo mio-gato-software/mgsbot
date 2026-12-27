@@ -30,6 +30,7 @@ import {
 	GROUP_REPLY_MIN_CONFIDENCE,
 	groupExchangeGuidance,
 	groupImageGuidance,
+	groupOpeningGuidance,
 	groupQuestionGuidance,
 	predicateWithTypedProvider,
 } from "./typed-classifier.ts";
@@ -169,7 +170,7 @@ Action rules:
 - A reply to another participant is strong evidence the latest message is for that person. Choose "ambient"/"silence" unless the latest text explicitly addresses the bot.
 - Short acknowledgements, reactions, laughter, or agreement after another member's message are ambient unless they clearly answer the bot.
 - This must work across languages. Do not rely on language-specific keywords.
-- ${groupExchangeGuidance}${input.imageAttached ? `\n- ${groupImageGuidance}` : ""}
+- ${groupExchangeGuidance}${groupOpeningGuidance()}${input.imageAttached ? `\n- ${groupImageGuidance}` : ""}
 
 Mode-specific guidance:
 - message: Interpret any group message with the supplied context. A direct request can address the bot without its name. Choose respond for a direct request or clear continuation, or when an ambient invitation makes participation natural.

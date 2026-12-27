@@ -42,6 +42,7 @@ export {
 } from "./response-plan.ts";
 
 export interface SendResponseOptions {
+	textOnly?: boolean;
 	ctx: TurnContext;
 	responseText: string;
 	reactionRule?: ImageReactionRule;
@@ -170,6 +171,12 @@ export async function sendResponse(
 	} = options;
 	const { delivery, chatId, turn } = ctx;
 	const caps = delivery.capabilities;
+	if (options.textOnly) {
+		const text = options.responseText.trim();
+		if (!text) return null;
+		const { messageId } = await sendText(delivery, chatId, text, "reply");
+		return { sent: true, messageId, cleanedText: text, bufferDirty: false };
+	}
 	const plan = parseResponse(options.responseText, {
 		allowImages:
 			caps.images &&

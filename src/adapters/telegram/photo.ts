@@ -22,6 +22,7 @@ import {
 	observeConversationTurn,
 	processConversation,
 } from "./conversation.ts";
+import { preflightGroupWork } from "./group-preflight.ts";
 import { getMessageAnimation, getMessageImage } from "./images.ts";
 import { cleanupFile, downloadImageByFileId } from "./media-handlers.ts";
 import {
@@ -77,6 +78,7 @@ export async function handlePhoto(
 		);
 		return;
 	}
+	if (await preflightGroupWork(ctx, route)) return;
 	// Receipt feedback while the image downloads and gets pre-analyzed.
 	// Stopped right before processConversation, which runs its own
 	// indicator (and may switch it to upload_photo for edit requests).

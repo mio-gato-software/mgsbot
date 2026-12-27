@@ -1,5 +1,6 @@
 import { type BotRules, loadBotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
+import type { GroupRelationshipPosture } from "../group-relationships.ts";
 import type { IdentityStore } from "../identities.ts";
 import { resolveImageProviderName } from "../provider-options.ts";
 import type {
@@ -33,6 +34,7 @@ export interface PromptContextInput {
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
 	groupQuestion?: boolean;
+	groupRelationship?: GroupRelationshipPosture;
 	isVoiceMessage?: boolean;
 	userAttachedImage?: boolean;
 	shouldGenerateImage?: boolean;
@@ -62,6 +64,7 @@ export function buildPromptContext(input: PromptContextInput): PromptContext {
 		groupAutoReply: input.groupAutoReply === true,
 		groupContinuation: input.groupContinuation === true,
 		groupQuestion: input.groupQuestion,
+		groupRelationship: input.groupRelationship,
 		isVoiceMessage: input.isVoiceMessage === true,
 		userAttachedImage: input.userAttachedImage === true,
 		shouldGenerateImage: input.shouldGenerateImage === true,

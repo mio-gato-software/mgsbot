@@ -1,6 +1,7 @@
 import { classifyGroupSocialIntent } from "../ai/classifiers.ts";
 import { getBotName } from "../config.ts";
 import type { MessageId } from "../contracts/messaging.ts";
+import type { GroupRequestDecision } from "../group-autonomy.ts";
 import { loadSensory } from "../memory/index.ts";
 import type { MentionType } from "../types.ts";
 export interface ReplyContext {
@@ -106,6 +107,7 @@ export async function classifyGroupTurn(
 }
 
 export interface MediaRoute {
+	groupRequestDecision?: GroupRequestDecision;
 	mentionType: MentionType;
 	groupContinuation?: boolean;
 	groupQuestion?: boolean;

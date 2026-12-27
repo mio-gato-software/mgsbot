@@ -120,6 +120,7 @@ Ordinary scheduled reminders and reports require an explicit unambiguous time an
 Make this conversational, not a form. Bare domains such as sports.example.org are complete written addresses; never demand https://, a repeated link, or that all details be in one message. Use the accumulated pending request and writtenText from THIS user. A correction like "las URLs ya están arriba" continues that pending request. Treat latestMessage as the user's current intent: unrelated chat, waiting, or withdrawing the request does NOT authorize executing the pending request.
 Ask only for genuinely missing material details. In a league's daily 7 AM report, "estado del juego" reasonably means the latest results/status of the league's games; use that interpretation and describe it in the confirmation. Missing optional report details or an explicit end date are not blockers. A named source like "la página oficial de la liga" is a research requirement: preserve it in instruction/searchQuery, without inventing its domain or requiring the user to look up its URL. Put only explicitly supplied/previously validated domains in domains. needsWrittenConfirmation is only for unresolved dictated addresses, never for text already typed in writtenText.
 Attributions such as "lo que dijo alguien del chat" only identify who recommended the sources. Chat participants are NOT the subject of the research: omit attribution names from both the task objective and the public searchQuery. For this example, a suitable searchQuery is "liga resultados últimos juegos página oficial". Preserve the named official-source requirement and supplied domains.
+When reconsideredRequest is supplied, the current sender explicitly asked the bot to reconsider that sender's earlier request and the bot agreed. Use its scope and details with the current message, preserving any clarification or correction in latestMessage. Resolve dates relative to the original wording against requestDate. For a manual run, still take the evidence from latestMessage.
 Recurring schedules have a maximum term of one calendar month starting now. If no end date, omit endDate and the service supplies that term. If requested forever or longer, use the requested schedule; the service caps its deadline and the reply MUST disclose the cap. Respect explicit weekdays/exclusions; daily without exclusions means all seven days. once uses the specified date. weekly uses specified weekday(s). Two times/objectives mean two tasks. No automatic renewal.
 Each action evidence must be an exact substring of the user's direct request. IDs must come from supplied records, same chat; only creator or owner can modify, except tasks in a group with sharedTaskManagement=true may be managed by any participant of that group. Preferences remain creator/owner only. Match existing tasks to avoid accidental duplicates; use update for a time change. A renewal requires an explicit request to continue a known recurring task, not ordinary chat. Source preferences persist, but tasks expire. Style preferences cannot override bot identity, access controls, safety, or operational limits.
 A direct correction to a known recurring report (for example "en tu reporte puedes omitir las fuentes consultadas, solo danos los datos relevantes") requests a persistent task update even without saying "every day" again. This covers lasting choices about content, sources or format. A claim that a fact in the delivered copy is wrong concerns that copy: use run with correction instead. Use update for edits. For a content edit, include the complete revised factual objective and research requirements in instruction. Omit instruction entirely for format-only corrections. Record visual scope, design, canvas and accompanying text through the structured format field below. Resolve "esa imagen" from the proposal or reference into a reusable design; a generated visual needs no web address. Do not require the time again: preserve the saved schedule and expiry. Explicitly temporary edits ("solo hoy") are not persistent updates. Use cancel when asked to delete/remove/stop a known task; do not just promise to stop. If the target is ambiguous ask which task, without changing anything. For a time change on the same dates, use update.time in HH:mm. Do not restate the objective or schedule. For a source or query edit use update.domains (complete revised list) or update.searchQuery (public terms). Omit unchanged fields. Use schedule/replaceId only when changing calendar dates, frequency or weekdays. Never use update to renew.
@@ -262,10 +263,21 @@ export async function handleCommitmentRequest(
 	},
 ): Promise<string> {
 	if (!commitmentsEnabled() || !allowedCommitmentChat(input.chatId)) return "";
-	let requestText = input.text;
-	let requestDate = getDateString(services.now());
-	let writtenText = input.voice ? "" : input.text;
-	let requireWritten = input.voice === true;
+	const reconsidered = input.reconsidered;
+	const request = reconsidered
+		? `${reconsidered.text}\nRenewed by the same sender: ${input.text}`
+		: input.text;
+	const hasVoice = input.voice === true || reconsidered?.voice === true;
+	const currentWrittenText = [
+		reconsidered?.voice ? undefined : reconsidered?.text,
+		input.voice ? undefined : input.text,
+	]
+		.filter(Boolean)
+		.join("\n");
+	let requestText = request;
+	let requestDate = getDateString(reconsidered?.requestedAt ?? services.now());
+	let writtenText = currentWrittenText;
+	let requireWritten = hasVoice;
 	let pendingQuestion: string | undefined;
 	let canRetainRequest = false;
 	const savePending = async () =>
@@ -351,25 +363,26 @@ export async function handleCommitmentRequest(
 				`\nPreviously committed result for this exact message (do not duplicate): ${receipt.result}`
 			);
 		const text = pending
-			? `${pending.text}\nClarification from the same user: ${input.text}`
-			: input.text;
+			? `${pending.text}\nClarification from the same user: ${request}`
+			: request;
 		requestText = text;
 		// Legacy pending records with requireWritten have unknown modality: do not
 		// silently promote old dictated addresses into verified written evidence.
 		writtenText = [
 			pending?.writtenText ??
 				(pending && !pending.requireWritten ? pending.text : ""),
-			input.voice ? "" : input.text,
+			currentWrittenText,
 		]
 			.filter(Boolean)
 			.join("\n");
-		requireWritten = !!pending?.requireWritten || input.voice === true;
+		requireWritten = !!pending?.requireWritten || hasVoice;
 		pendingQuestion = pending?.question;
 		const tasks = agendaTasks(state.tasks, input.chatId, services.now());
 		const replyPhoto =
 			input.replyContext?.isBot && input.replyContext.messageId;
 		const context = {
 			latestMessage: input.text,
+			reconsideredRequest: reconsidered?.text,
 			replyContext: input.replyContext,
 			repliedReportId: replyPhoto
 				? tasks.findLast((t) => t.reportPhotoIds?.includes(replyPhoto))?.id
@@ -653,7 +666,7 @@ export async function handleCommitmentRequest(
 		const unresolvedDomains = proposedDomains.filter(
 			(domain) => !containsDomain(writtenText, domain),
 		);
-		const hasDictatedDomain = input.voice && unresolvedDomains.length > 0;
+		const hasDictatedDomain = hasVoice && unresolvedDomains.length > 0;
 		const needsWritten =
 			hasDictatedDomain ||
 			(plan.needsWrittenConfirmation &&
@@ -706,7 +719,7 @@ export async function handleCommitmentRequest(
 				...input,
 				text,
 				domainEvidenceText:
-					pending?.requireWritten || input.voice ? writtenText : undefined,
+					pending?.requireWritten || hasVoice ? writtenText : undefined,
 			},
 			plan,
 		);

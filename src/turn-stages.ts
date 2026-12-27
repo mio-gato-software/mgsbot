@@ -93,6 +93,7 @@ export async function prepareAgenda(
 		messages: ConversationMessage[];
 		agenda: boolean;
 		supportsImages?: boolean;
+		reconsidered?: RequestIdentity["reconsidered"];
 		referenceImage?: RequestIdentity["referenceImage"];
 		describeLayout?: () => Promise<string>;
 		reportFailure: (error: unknown) => Promise<string>;
@@ -118,6 +119,7 @@ export async function prepareAgenda(
 						userName: turn.name,
 						messageId: route.messageId,
 						text: turn.directUserText ?? "",
+						reconsidered: input.reconsidered,
 						replyContext: turn.replyContext,
 						referenceImage: input.referenceImage,
 						recentConversation: messages.slice(-7, -1).map((m) => ({

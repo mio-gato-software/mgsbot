@@ -5,7 +5,6 @@ import {
 	resolveVideoProvider,
 	supportProviderHasKey,
 } from "../../ai/platform.ts";
-import { analyzeVideo } from "../../ai/video.ts";
 import { isBotOff, isSleepingHour } from "../../bot-state.ts";
 import { DownloadSizeError } from "../../bounded-download.ts";
 import { withChatAction } from "../../chat-actions.ts";
@@ -23,10 +22,8 @@ import {
 	observeConversationTurn,
 	processConversation,
 } from "./conversation.ts";
-import {
-	downloadTelegramMedia,
-	MAX_TELEGRAM_MEDIA_BYTES,
-} from "./media-handlers.ts";
+import { preflightGroupWork } from "./group-preflight.ts";
+import { MAX_TELEGRAM_MEDIA_BYTES } from "./media-handlers.ts";
 import {
 	buildReplyAwareTextContent,
 	getTelegramReplyContext,
@@ -36,6 +33,7 @@ import {
 	sanitizeBracketText,
 } from "./routing.ts";
 import { sendTimeoutNotice } from "./telegram-delivery.ts";
+import { analyzeTelegramClip } from "./video-content.ts";
 
 export async function handleVideo(
 	ctx: Context,
@@ -68,6 +66,7 @@ export async function handleVideo(
 		return;
 	}
 
+	if (await preflightGroupWork(ctx, route)) return;
 	const english = loadConfig().language === "en";
 	const provider = resolveVideoProvider();
 	if (provider === "none" || !supportProviderHasKey(provider)) {
@@ -97,20 +96,9 @@ export async function handleVideo(
 	}
 	let analysis: string;
 	try {
-		analysis = await withChatAction(ctx, "typing", async () => {
-			const { buffer } = await downloadTelegramMedia(
-				() =>
-					ctx.api.getFile(
-						clip.file_id,
-						currentOperationSignal() as Parameters<
-							Context["api"]["getFile"]
-						>[1],
-					),
-				botToken,
-				"video",
-			);
-			return analyzeVideo(buffer, request);
-		});
+		analysis = await withChatAction(ctx, "typing", () =>
+			analyzeTelegramClip(ctx, botToken, clip.file_id, request),
+		);
 	} catch (error) {
 		// The outer timeout handler cannot see a model-confirmed group route.
 		if (isTimeoutError(error)) {

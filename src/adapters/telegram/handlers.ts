@@ -18,6 +18,7 @@ import {
 	processConversation,
 } from "./conversation.ts";
 import { handleDocument, registerDocumentHandler } from "./document.ts";
+import { preflightGroupWork } from "./group-preflight.ts";
 import { getRepliedBotImage } from "./images.ts";
 import { downloadAndTranscribeByFileId } from "./media-handlers.ts";
 import { handlePhoto, registerPhotoHandler } from "./photo.ts";
@@ -177,6 +178,7 @@ export function registerHandlers(bot: Bot, panel?: SettingsPanel): void {
 					privateHelp: panel?.help(ctx),
 				}),
 			observe: (content) => observeConversationTurn(ctx, content, userName),
+			preflightLink: (route) => preflightGroupWork(ctx, route, "link"),
 			media: async (mediaRoute) => {
 				const { mentionType } = mediaRoute;
 				const replyContext = getTelegramReplyContext(ctx, ctx.me.id);
@@ -223,6 +225,7 @@ export function registerHandlers(bot: Bot, panel?: SettingsPanel): void {
 							return true;
 						}
 
+						if (await preflightGroupWork(ctx, mediaRoute)) return true;
 						let content: string;
 						try {
 							const fileId = replyVoice

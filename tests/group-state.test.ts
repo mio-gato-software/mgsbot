@@ -49,3 +49,23 @@ describe("spontaneous evaluation cooldown", () => {
 		);
 	});
 });
+
+test("group personality uses a one-hour cooldown unless a valid override is set", () => {
+	const previous = { ...process.env };
+	try {
+		process.env.ENABLE_GROUP_PERSONALITY = "true";
+		registerGroupAutoReply(CHAT, T0);
+		for (const value of ["", "-1", "0.25", "invalid"]) {
+			process.env.GROUP_SPONTANEOUS_COOLDOWN_MINUTES = value;
+			expect(canAutoReplyInGroup(CHAT, T0 + HOUR - 1)).toBe(false);
+			expect(canAutoReplyInGroup(CHAT, T0 + HOUR)).toBe(true);
+		}
+		process.env.GROUP_SPONTANEOUS_COOLDOWN_MINUTES = "90";
+		expect(canAutoReplyInGroup(CHAT, T0 + HOUR)).toBe(false);
+		expect(canAutoReplyInGroup(CHAT, T0 + 1.5 * HOUR)).toBe(true);
+		process.env.SIMPLE_ASSISTANT_MODE = "true";
+		expect(canAutoReplyInGroup(CHAT, T0 + 1.5 * HOUR)).toBe(false);
+	} finally {
+		process.env = previous;
+	}
+});

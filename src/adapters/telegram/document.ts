@@ -2,6 +2,7 @@ import {
 	buildTextAttachmentContent,
 	documentMarker,
 } from "../../core/media.ts";
+import { preflightGroupWork } from "./group-preflight.ts";
 
 export {
 	buildTextAttachmentContent,
@@ -27,6 +28,7 @@ import {
 	observeConversationTurn,
 	processConversation,
 } from "./conversation.ts";
+import { documentKind, type TelegramDocument } from "./document-kind.ts";
 import { imageDocumentMimeType } from "./images.ts";
 import {
 	cleanupFile,
@@ -43,37 +45,11 @@ import {
 	sanitizeBracketText,
 } from "./routing.ts";
 
-export interface TelegramDocument {
-	file_id: string;
-	file_name?: string;
-	mime_type?: string;
-	file_size?: number;
-}
-
-export function isPdfDocument(document?: TelegramDocument): boolean {
-	if (!document) return false;
-	return (
-		document.mime_type?.toLowerCase() === "application/pdf" ||
-		document.file_name?.toLowerCase().endsWith(".pdf") === true
-	);
-}
-
-export function isTextDocument(document?: TelegramDocument): boolean {
-	if (!document) return false;
-	const mimeType = document.mime_type?.split(";", 1)[0]?.trim().toLowerCase();
-	return (
-		mimeType === "text/plain" ||
-		document.file_name?.toLowerCase().endsWith(".txt") === true
-	);
-}
-
-type DocumentKind = "pdf" | "text";
-
-function documentKind(document?: TelegramDocument): DocumentKind | null {
-	if (isPdfDocument(document)) return "pdf";
-	if (isTextDocument(document)) return "text";
-	return null;
-}
+export {
+	isPdfDocument,
+	isTextDocument,
+	type TelegramDocument,
+} from "./document-kind.ts";
 
 export async function handleDocument(
 	ctx: Context,
@@ -135,6 +111,7 @@ export async function handleDocument(
 		return true;
 	}
 
+	if (await preflightGroupWork(ctx, route)) return true;
 	const receiving = startChatAction(ctx, "typing");
 	let filePath: string | undefined;
 	let content: string;

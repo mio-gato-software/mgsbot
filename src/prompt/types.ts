@@ -1,5 +1,6 @@
 import type { BotRules } from "../bot-rules.ts";
 import type { CharacterPreferencePromptContext } from "../character-preference-turn.ts";
+import type { GroupRelationshipPosture } from "../group-relationships.ts";
 import type { IdentityStore } from "../identities.ts";
 import type {
 	Episode,
@@ -44,6 +45,7 @@ export interface PromptContext {
 	groupAutoReply: boolean;
 	groupContinuation: boolean;
 	groupQuestion?: boolean;
+	groupRelationship?: GroupRelationshipPosture;
 	isVoiceMessage: boolean;
 	userAttachedImage: boolean;
 	shouldGenerateImage: boolean;

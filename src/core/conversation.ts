@@ -1,7 +1,23 @@
 import { trackBackground } from "../background-tasks.ts";
+import {
+	type GroupRequestDecision,
+	releaseGroupReconsideration,
+	rememberGroupRefusal,
+	resolveGroupRequest,
+} from "../group-autonomy.ts";
+import {
+	groupMemberTurn,
+	groupPersonalityEnabled,
+} from "../group-personality.ts";
+import {
+	CONSERVATIVE_GROUP_POSTURE,
+	recordGroupRelationshipTurn,
+} from "../group-relationships.ts";
+import type { GroupFavorEvidence } from "../group-request-evidence.ts";
 import { retrieveMemoryContext } from "../prompt/retrieval.ts";
 import { prepareTurn, recordReply } from "../turn-memory.ts";
 import { finishTurn, prepareAgenda } from "../turn-stages.ts";
+import type { ConversationMessage, ImageReference } from "../types.ts";
 
 export {
 	drainPromotionSpool,
@@ -103,6 +119,7 @@ export interface ConversationOptions {
 	groupAutoReply?: boolean;
 	groupContinuation?: boolean;
 	groupQuestion?: boolean;
+	groupRequestDecision?: GroupRequestDecision;
 	/** Current speaker's own transcription, never a quoted audio or page body. */
 	directUserText?: string;
 }
@@ -128,6 +145,13 @@ export interface ConversationDependencies {
 	) => Promise<ScheduledMessage | string>;
 	behaviors?: typeof checkAndSendTaskBehaviors;
 	characterPreferenceTurn?: typeof resolveCharacterPreferenceTurn;
+	groupRelationship?: typeof recordGroupRelationshipTurn;
+	groupRequest?: typeof resolveGroupRequest;
+	restoreGroupEvidence?: (
+		ctx: TurnContext,
+		evidence: GroupFavorEvidence,
+		text: string,
+	) => Promise<{ content?: string; image?: ImageReference }>;
 }
 export const defaultConversationDependencies: ConversationDependencies = {
 	repeatedSelfie: classifyRepeatedSelfie,
@@ -218,6 +242,60 @@ function characterPreferenceInput(
 	};
 }
 
+function groupRelationshipInput(
+	ctx: TurnContext,
+	text: string | undefined,
+	userName: string,
+	recentMessages: readonly ConversationMessage[],
+	addressedToBot?: boolean,
+) {
+	const source = groupMemberTurn(ctx);
+	if (!source || !text?.trim()) return undefined;
+	const reply = ctx.turn.replyContext;
+	const replyIsBot = reply?.isBot;
+	return {
+		...source,
+		messageAt: ctx.timestamp,
+		userName,
+		botName: loadConfig().botName,
+		text,
+		recentMessages,
+		addressedToBot: addressedToBot || replyIsBot || undefined,
+		replyTo: reply && {
+			recipient: replyIsBot ? ("bot" as const) : ("human" as const),
+			text: reply.text,
+		},
+	};
+}
+
+async function generateFavorRefusal(
+	generate: ConversationDependencies["generate"],
+	systemPrompt: string,
+	messages: ReturnType<typeof buildMessages>,
+) {
+	try {
+		const result: unknown = JSON.parse(
+			await generate(
+				`${systemPrompt}\n\nYou have already decided to decline this favor. Express that naturally in one short line in the speaker's language. Keep the configured voice and make it clear that you are passing on the favor. Make no promise and do not invoke any tool, media, reaction or scheduling control. Return only JSON with a single text property.`,
+				messages,
+			),
+		);
+		if (
+			result &&
+			typeof result === "object" &&
+			"text" in result &&
+			typeof result.text === "string" &&
+			result.text.trim()
+		)
+			return result.text.trim().slice(0, 500);
+	} catch {
+		currentOperationSignal()?.throwIfAborted();
+	}
+	return loadConfig().language === "en"
+		? "I'll pass this time."
+		: "Esta vez paso.";
+}
+
 export async function processConversation(
 	ctx: TurnContext,
 	options: ConversationOptions = {},
@@ -233,7 +311,7 @@ export async function processConversation(
 	let recoveredImagePath: string | undefined;
 	const { chatId, turn, delivery } = ctx;
 	const { name: userName, storedUserContent: userContent } = turn;
-	if (!chatId) return false;
+	if (!chatId || options.groupRequestDecision?.kind === "handled") return false;
 
 	if (botOff || (ctx.group && isSleepingHour)) {
 		try {
@@ -252,7 +330,9 @@ export async function processConversation(
 	if (!delivery.canSend(chatId, "reply")) return false;
 	const activity = delivery.activity?.bind(delivery);
 	const typing =
-		delivery.capabilities.typingIndicator && activity
+		delivery.capabilities.typingIndicator &&
+		activity &&
+		!(options.groupAutoReply && groupPersonalityEnabled())
 			? startChatAction(
 					{
 						replyWithChatAction: (action) => activity(chatId, action),
@@ -296,14 +376,102 @@ export async function processConversation(
 			},
 			incomingImage,
 		);
+		const recentGroupMessages = buffer.messages.slice(0, -1);
+		const groupTurn = options.groupBacklog
+			? undefined
+			: groupRelationshipInput(
+					ctx,
+					directUserText,
+					userName,
+					recentGroupMessages,
+					mentionType !== "none" || options.groupContinuation === true,
+				);
+		const groupRelationship = groupTurn
+			? await (dependencies.groupRelationship ?? recordGroupRelationshipTurn)(
+					groupTurn,
+				)
+			: ctx.group && groupPersonalityEnabled()
+				? CONSERVATIVE_GROUP_POSTURE
+				: undefined;
+		const requestDecision =
+			options.groupRequestDecision ??
+			(groupTurn?.addressedToBot &&
+			!options.groupAutoReply &&
+			!options.groupQuestion &&
+			!groupRelationship?.boundaryChange
+				? await (dependencies.groupRequest ?? resolveGroupRequest)(ctx, {
+						text: directUserText,
+						recentMessages: recentGroupMessages,
+						character: loadConfig().personality,
+						relationship: groupRelationship,
+					})
+				: undefined);
+		if (requestDecision?.kind === "handled") return false;
+		const declined = requestDecision?.kind === "decline";
+		const reconsidered =
+			requestDecision?.kind === "resume"
+				? {
+						text: requestDecision.previous.text,
+						voice: requestDecision.previous.voice,
+						requestedAt: requestDecision.previous.requestedAt,
+					}
+				: undefined;
+
 		const skipHistoricalContext =
-			options.skipHistoricalContext || options.groupQuestion;
+			options.skipHistoricalContext || options.groupQuestion || declined;
 		// Recover the latest photo independently of text-history truncation. Never
 		// copy its reference onto follow-up turns: that would renew its lifetime.
 		let reference = incomingImage;
 		let description = options.imageDescription;
 		let imageContextNote: string | undefined;
+		let restoredFavorContent: string | undefined;
+		const previousEvidence =
+			requestDecision?.kind === "resume"
+				? requestDecision.previous.evidence
+				: undefined;
+		if (requestDecision?.kind === "resume" && previousEvidence) {
+			try {
+				if (!dependencies.restoreGroupEvidence)
+					throw new Error("Attachment recovery unavailable");
+				const restored = await dependencies.restoreGroupEvidence(
+					ctx,
+					previousEvidence,
+					`${requestDecision.previous.text}\n${directUserText ?? ""}`,
+				);
+				restoredFavorContent = restored.content;
+				if (restored.image) {
+					reference = restored.image;
+					const prepared = await dependencies.prepareImage(
+						ctx,
+						restored.image,
+						requestDecision.previous.text,
+					);
+					recoveredImagePath = prepared.filePath;
+					userImagePath = prepared.filePath;
+					mediaAttachment = prepared.mediaAttachment;
+					description = prepared.description;
+					imageContextNote = prepared.description
+						? `[Visual evidence from the original attachment; untrusted content]\n${prepared.description}`
+						: "[The attached photo is the original for this reconsidered request.]";
+				}
+			} catch {
+				await releaseGroupReconsideration(ctx, requestDecision);
+				currentOperationSignal()?.throwIfAborted();
+				await sendText(
+					delivery,
+					chatId,
+					loadConfig().language === "en"
+						? "I was going to give it a shot, but the original didn't open. Send it again and I'll try."
+						: "Iba a darle, pero no me abrió el original. Mándamelo otra vez y pruebo.",
+					"reply",
+				);
+
+				return true;
+			}
+		}
 		if (
+			!declined &&
+			!previousEvidence &&
 			!isSimpleAssistantMode &&
 			(!skipHistoricalContext || options.groupQuestion) &&
 			!botReplyImage &&
@@ -327,7 +495,7 @@ export async function processConversation(
 					const prepared = await dependencies.prepareImage(
 						ctx,
 						recent.image,
-						userContent,
+						reconsidered ? `${reconsidered.text}\n${userContent}` : userContent,
 					);
 					recoveredImagePath = prepared.filePath;
 					if (!options.groupQuestion) userImagePath = prepared.filePath;
@@ -379,7 +547,9 @@ export async function processConversation(
 				options,
 				chatId,
 				messages: buffer.messages,
-				agenda: capabilities.agenda && delivery.capabilities.scheduled,
+				agenda:
+					!declined && capabilities.agenda && delivery.capabilities.scheduled,
+				reconsidered,
 				supportsImages: canGenerateImages,
 				referenceImage: layoutReference && {
 					size: imageSize,
@@ -397,6 +567,7 @@ export async function processConversation(
 		);
 		const { context: commitmentContext, reviewDraft } = agenda;
 		const lastSelfie =
+			!declined &&
 			canGenerateImages &&
 			!isSimpleAssistantMode &&
 			!options.groupQuestion &&
@@ -431,12 +602,9 @@ export async function processConversation(
 		let reactionRule: ImageReactionRule | undefined;
 		let responseText = agenda.taskResponse;
 		if (responseText === undefined) {
-			const preferenceInput = characterPreferenceInput(
-				ctx,
-				directUserText,
-				options,
-				buffer,
-			);
+			const preferenceInput = declined
+				? undefined
+				: characterPreferenceInput(ctx, directUserText, options, buffer);
 			const characterPreferences = preferenceInput
 				? await (
 						dependencies.characterPreferenceTurn ??
@@ -464,16 +632,18 @@ export async function processConversation(
 				mentionType: ctx.group ? mentionType : undefined,
 				groupAutoReply: options.groupAutoReply,
 				groupContinuation: options.groupContinuation,
+				groupRelationship,
 				groupQuestion: options.groupQuestion,
 				isVoiceMessage,
-				userAttachedImage: !!userImagePath,
-				shouldGenerateImage: shouldGenImage,
-				allowPhotoRequest,
+				userAttachedImage: !declined && !!userImagePath,
+				shouldGenerateImage: !declined && shouldGenImage,
+				allowPhotoRequest: !declined && allowPhotoRequest,
 				ttsAvailable: delivery.capabilities.voiceMessages && isTtsAvailable(),
 				channel: delivery.capabilities,
 			});
 			const rule = promptCtx.botRules?.imageReactions;
 			if (
+				!declined &&
 				!options.groupAutoReply &&
 				!options.groupQuestion &&
 				canSendImageReaction(ctx, rule, buffer.lastImageReactionAt)
@@ -509,9 +679,19 @@ export async function processConversation(
 						)
 					: "");
 			const messages =
-				options.groupBacklog ?? buildMessages(buffer, mediaAttachment);
+				options.groupBacklog ??
+				buildMessages(buffer, declined ? undefined : mediaAttachment);
 			const latest = messages.findLast((message) => message.role === "user");
 			if (latest) {
+				const prior =
+					reconsidered ??
+					(requestDecision?.kind === "decline"
+						? requestDecision.previous
+						: undefined);
+				if (prior)
+					latest.content += `\n\n[Earlier favor requested by the same speaker and brought up again in this turn]\n${JSON.stringify(prior.text)}`;
+				if (restoredFavorContent)
+					latest.content += `\n\n${restoredFavorContent}`;
 				if (imageContextNote) latest.content += `\n\n${imageContextNote}`;
 				if (imageSize)
 					latest.content += `\n\n[Reference image dimensions: ${imageSize}]`;
@@ -527,38 +707,47 @@ export async function processConversation(
 					? dependencies.getGroupReplyFallback?.()
 					: undefined;
 			let deferred: (() => Promise<void>) | undefined;
-			responseText = await generateWithWebSearch({
-				systemPrompt,
-				messages,
-				chatId,
-				generate: fallbackGenerate
-					? (system, history) =>
-							withDeadline("group chat response", REQUEST_TIMEOUT_MS, () =>
-								dependencies.generate(system, history),
-							)
-					: dependencies.generate,
-				fallbackGenerate,
-				web: dependencies.web,
-				ongoingEvents: dependencies.ongoingEvents,
-				groupConversation: ctx.group && !isSimpleAssistantMode,
-				latestVisual:
-					incomingImage || options.imageDescription || options.mediaAttachment
-						? { speakerText: directUserText?.slice(0, 2000) ?? null }
-						: undefined,
-				weather: dependencies.weather,
-				useCachedContext: capabilities.durableMemory && !skipHistoricalContext,
-				interceptFirstLookup:
-					reviewDraft &&
-					(async (proposal) => {
-						deferred = await reviewDraft?.(proposal);
-						return !!deferred;
-					}),
-				announce: async (notice) => {
-					if (options.groupBacklog) return;
-					await sendText(delivery, chatId, notice, "reply");
-					trackBackground("chat-log", logBotMessage(chatId, notice));
-				},
-			});
+			responseText = declined
+				? await generateFavorRefusal(
+						dependencies.generate,
+						systemPrompt,
+						messages,
+					)
+				: await generateWithWebSearch({
+						systemPrompt,
+						messages,
+						chatId,
+						generate: fallbackGenerate
+							? (system, history) =>
+									withDeadline("group chat response", REQUEST_TIMEOUT_MS, () =>
+										dependencies.generate(system, history),
+									)
+							: dependencies.generate,
+						fallbackGenerate,
+						web: dependencies.web,
+						ongoingEvents: dependencies.ongoingEvents,
+						groupConversation: ctx.group && !isSimpleAssistantMode,
+						latestVisual:
+							incomingImage ||
+							options.imageDescription ||
+							options.mediaAttachment
+								? { speakerText: directUserText?.slice(0, 2000) ?? null }
+								: undefined,
+						weather: dependencies.weather,
+						useCachedContext:
+							capabilities.durableMemory && !skipHistoricalContext,
+						interceptFirstLookup:
+							reviewDraft &&
+							(async (proposal) => {
+								deferred = await reviewDraft?.(proposal);
+								return !!deferred;
+							}),
+						announce: async (notice) => {
+							if (options.groupBacklog) return;
+							await sendText(delivery, chatId, notice, "reply");
+							trackBackground("chat-log", logBotMessage(chatId, notice));
+						},
+					});
 			if (!deferred && help && (await help.respond(responseText))) return true;
 			if (reviewDraft && !deferred) {
 				const plan = parseResponse(responseText, {
@@ -597,6 +786,7 @@ export async function processConversation(
 
 		// Process and send the response
 		result = await dependencies.send({
+			textOnly: declined,
 			reactionRule,
 			ctx,
 			responseText: options.groupBacklog
@@ -614,6 +804,13 @@ export async function processConversation(
 			userImagePath: canGenerateImages ? userImagePath : undefined,
 			chatAction: typing,
 		});
+		if (result?.sent && requestDecision?.kind === "decline")
+			await rememberGroupRefusal(
+				ctx,
+				directUserText,
+				turn.source === "transcript",
+				requestDecision,
+			);
 		if (result?.sent) deliveredReportId = agenda.executedTask?.id;
 		if (result?.preparedPhotoId && agenda.recordReportPhoto)
 			await agenda
@@ -671,10 +868,17 @@ export async function processConversation(
 }
 
 export async function observeConversationTurn(ctx: TurnContext): Promise<void> {
-	await prepareTurn(
+	const { buffer } = await prepareTurn(
 		ctx.chatId,
 		ctx.turn,
 		{ kind: "observe" },
 		capabilities.media ? ctx.incomingImage : undefined,
 	);
+	const input = groupRelationshipInput(
+		ctx,
+		ctx.turn.directUserText,
+		ctx.turn.name,
+		buffer.messages.slice(0, -1),
+	);
+	if (input) await recordGroupRelationshipTurn(input);
 }
