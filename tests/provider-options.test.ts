@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
 	findEnvCaseMismatches,
 	formatAutomaticProviderAlert,
@@ -8,6 +10,7 @@ import {
 	isImageProviderName,
 	isSttProviderName,
 	isTtsProviderName,
+	knownEnvVarNames,
 	resolveChatProviderName,
 	resolveFalImageModelName,
 	resolveFalImageQuality,
@@ -357,6 +360,20 @@ describe("provider options", () => {
 });
 
 describe("findEnvCaseMismatches", () => {
+	test("recognizes every variable documented in .env.sample", () => {
+		const sample = readFileSync(
+			join(import.meta.dir, "..", ".env.sample"),
+			"utf8",
+		);
+		const documented = [
+			...sample.matchAll(/^\s*(?:#\s*)?([A-Z][A-Z0-9_]*)=/gm),
+		].map((match) => match[1] ?? "");
+		expect(documented.length).toBeGreaterThan(100);
+		expect(documented.filter((name) => !knownEnvVarNames().has(name))).toEqual(
+			[],
+		);
+	});
+
 	test("flags a known var written with wrong case", () => {
 		const warnings = findEnvCaseMismatches(["FAL_model"]);
 		expect(warnings).toHaveLength(1);

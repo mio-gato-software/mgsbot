@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryPath } from "../src/runtime-paths.ts";
 import { reserveWebQuota } from "../src/web-quota.ts";
 
 const roots: string[] = [];
@@ -62,6 +63,25 @@ test("provider resources have independent budgets for the same account key", asy
 	await expect(
 		reserveWebQuota("browserbase-fetch", "key", options),
 	).rejects.toThrow();
+});
+test("an empty WEB_QUOTA_DIR falls back to the default quota root", async () => {
+	const previous = process.env.WEB_QUOTA_DIR;
+	try {
+		const key = "blank-directory-key";
+		await reserveWebQuota("brave", key, {
+			directory: memoryPath("web-quotas"),
+			limit: 1,
+		});
+		for (const value of ["", "   "]) {
+			process.env.WEB_QUOTA_DIR = value;
+			await expect(reserveWebQuota("brave", key, { limit: 1 })).rejects.toThrow(
+				"allowance exhausted",
+			);
+		}
+	} finally {
+		if (previous === undefined) delete process.env.WEB_QUOTA_DIR;
+		else process.env.WEB_QUOTA_DIR = previous;
+	}
 });
 
 test("multiple processes reserve from the same rolling ledger", async () => {

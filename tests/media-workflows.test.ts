@@ -439,7 +439,80 @@ test("YouTube extraction handles visible links, hidden links and fallback URLs",
 			}),
 		),
 	).toBeNull();
+	expect(
+		extractYouTubeUrl(
+			context("unused", {
+				text: "Look youtu.be/abc123",
+			}),
+		),
+	).toEqual({
+		url: "https://youtu.be/abc123",
+		remainingText: "Look",
+	});
+	expect(
+		extractYouTubeUrl(
+			context("unused", {
+				text: "Look (https://www.youtube.com/watch?t=45&v=abc123).",
+			}),
+		),
+	).toEqual({
+		url: "https://www.youtube.com/watch?t=45&v=abc123",
+		remainingText: "Look ().",
+	});
 	expect(extractYouTubeUrl(context("unused", { noMessage: true }))).toBeNull();
+});
+
+test("YouTube validation covers the entire URL in plain text and Telegram entities", () => {
+	for (const linkedUrl of [
+		"https://youtube.com.evil.example/watch?v=abc123",
+		"https://notyoutube.example/youtu.be/abc123",
+		"https://evil.example/?next=https://youtube.com/watch?v=abc123",
+		"https://user:password@youtube.com/watch?v=abc123",
+		"https://youtube.com/watch?v=abc123&access_token=private",
+		"https://youtu.be/abc123?phone=%31%32%33%34%35%36%37%38%39",
+		"https://youtu.be/abc123/extra",
+	]) {
+		expect(extractYouTubeUrl({ message: { text: linkedUrl } })).toBeNull();
+		expect(
+			extractYouTubeUrl({
+				message: {
+					text: linkedUrl,
+					entities: [{ type: "url", offset: 0, length: linkedUrl.length }],
+				},
+			}),
+		).toBeNull();
+		expect(
+			extractYouTubeUrl(
+				context("unused", {
+					text: "Watch this clip",
+					entities: [
+						{
+							type: "text_link",
+							offset: 6,
+							length: 9,
+							url: linkedUrl,
+						},
+					],
+				}),
+			),
+		).toBeNull();
+	}
+	const label = "youtu.be/abc123";
+	expect(
+		extractYouTubeUrl({
+			message: {
+				text: label,
+				entities: [
+					{
+						type: "text_link",
+						offset: 0,
+						length: label.length,
+						url: "https://example.com/",
+					},
+				],
+			},
+		}),
+	).toBeNull();
 });
 
 test("concurrent audio downloads with the same Telegram message ID remain independent", async () => {

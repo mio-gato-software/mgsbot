@@ -371,6 +371,8 @@ test("obvious private data in later tool parameters is blocked before any extern
 		search("calendario para 1234567890"),
 		search("archivo /home/example/private.txt"),
 		read(["https://example.com/?access_token=synthetic-secret"]),
+		read(["https://example.com/?phone=123456789"]),
+		read(["https://example.com/?phone=%31%32%33%34%35%36%37%38%39"]),
 		read(["https://example:password@example.com/"]),
 		weather({ location: "persona@example.com" }),
 	]) {

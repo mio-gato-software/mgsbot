@@ -459,38 +459,58 @@ export async function fetchPublicWebPage(
 
 	throw new Error("Too many redirects");
 }
+
+// Match only at the start of a complete link, never inside another URL.
 export const YOUTUBE_REGEX =
-	/(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?v=|shorts\/)|youtu\.be\/)([\w-]+)/;
+	/^(?:https?:\/\/)?(?:(?:www\.|m\.)?youtube\.com|youtu\.be)\//i;
 
-export function extractYouTubeUrl(
-	ctx: LinkInput,
-): { url: string; remainingText: string } | null {
+function normalizedYouTubeUrl(value: string): string | null {
+	if (!YOUTUBE_REGEX.test(value)) return null;
+	const url = parseHttpUrl(
+		/^https?:\/\//i.test(value) ? value : `https://${value}`,
+	);
+	if (!url || !isPublicLookupUrl(url.href)) return null;
+	if (url.hostname === "youtu.be") {
+		if (!/^\/[\w-]+\/?$/.test(url.pathname)) return null;
+	} else if (url.pathname === "/watch") {
+		if (!/^[\w-]+$/.test(url.searchParams.get("v") ?? "")) return null;
+	} else if (!/^\/shorts\/[\w-]+\/?$/.test(url.pathname)) return null;
+	return url.href;
+}
+
+export function extractYouTubeUrl(ctx: LinkInput): PublicWebLink | null {
 	const text = ctx.message?.text ?? "";
-	const entities = ctx.message?.entities ?? [];
-
-	// Check URL entities first
-	for (const entity of entities) {
-		if (entity.type === "url" || entity.type === "text_link") {
-			const entityUrl =
-				entity.type === "text_link"
-					? (entity.url ?? "")
-					: text.slice(entity.offset, entity.offset + entity.length);
-			if (YOUTUBE_REGEX.test(entityUrl)) {
-				const remaining = (
-					text.slice(0, entity.offset) +
-					text.slice(entity.offset + entity.length)
-				).trim();
-				return { url: entityUrl, remainingText: remaining };
-			}
-		}
+	const links = (ctx.message?.entities ?? []).filter(
+		(entity) => entity.type === "url" || entity.type === "text_link",
+	);
+	function extract(value: string, start: number, length: number) {
+		const url = normalizedYouTubeUrl(value);
+		if (!url) return null;
+		return {
+			url,
+			remainingText: (text.slice(0, start) + text.slice(start + length)).trim(),
+		};
+	}
+	for (const { type, url, offset, length } of links) {
+		const value =
+			type === "text_link" ? (url ?? "") : text.slice(offset, offset + length);
+		const link = extract(value, offset, length);
+		if (link) return link;
 	}
 
-	// Regex fallback
-	const match = text.match(YOUTUBE_REGEX);
-	if (match) {
-		const remaining = text.replace(match[0], "").trim();
-		return { url: match[0], remainingText: remaining };
+	// Keep query strings intact and never reinterpret a rejected entity or its label.
+	for (const match of text.matchAll(/\S+/gu)) {
+		const end = match.index + match[0].length;
+		if (
+			links.some(
+				({ offset, length }) => offset < end && offset + length > match.index,
+			)
+		)
+			continue;
+		const token = match[0].replace(/^[<("'[“‘¿¡]+/u, "");
+		const value = trimUrlPunctuation(token.replace(/[>"'”’]+$/u, ""));
+		const link = extract(value, end - token.length, value.length);
+		if (link) return link;
 	}
-
 	return null;
 }

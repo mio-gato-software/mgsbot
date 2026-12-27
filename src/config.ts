@@ -14,7 +14,7 @@ export interface BotConfig {
 	language?: BotLanguage;
 }
 
-const CONFIG_PATH = memoryPath("bot_config.json");
+export const BOT_CONFIG_PATH = memoryPath("bot_config.json");
 const PERMANENT_PATH = memoryPath("permanent.md");
 export const BOT_PROFILE_PATH = memoryPath("bot_profile.json");
 
@@ -122,7 +122,7 @@ export function syncManualProfileToConfig(): BotConfig | null {
 export function formatProfileStatus(): string {
 	const manualProfile = loadManualProfile();
 	const config = loadConfig();
-	const source = manualProfile ? BOT_PROFILE_PATH : CONFIG_PATH;
+	const source = manualProfile ? BOT_PROFILE_PATH : BOT_CONFIG_PATH;
 	return [
 		`Profile source: ${source}`,
 		`Configured: ${config.isConfigured ? "yes" : "no"}`,
@@ -201,7 +201,7 @@ function readLegacyConfig(): BotConfig {
 function readStoredConfig(): BotConfig | null {
 	let data: string;
 	try {
-		data = readFileSync(CONFIG_PATH, "utf-8");
+		data = readFileSync(BOT_CONFIG_PATH, "utf-8");
 	} catch (error) {
 		if (isFileNotFound(error)) return null;
 		throw new Error("Could not read bot_config.json", { cause: error });
@@ -288,7 +288,7 @@ export function saveConfig(config: BotConfig): void {
 	// A cached or manual profile must never hide a damaged file from a writer.
 	readStoredConfig();
 	atomicWriteFileSync(
-		CONFIG_PATH,
+		BOT_CONFIG_PATH,
 		`${JSON.stringify(config, null, "\t")}\n`,
 		0o600,
 	);

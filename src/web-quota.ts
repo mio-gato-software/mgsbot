@@ -51,8 +51,10 @@ export async function reserveWebQuota(
 	key: string,
 	options: { directory?: string; now?: () => number; limit?: number } = {},
 ): Promise<void> {
+	const configured = process.env.WEB_QUOTA_DIR;
 	const directory =
-		options.directory ?? process.env.WEB_QUOTA_DIR ?? memoryPath("web-quotas");
+		options.directory ??
+		(configured?.trim() ? configured : memoryPath("web-quotas"));
 	const fingerprint = createHash("sha256")
 		.update(key)
 		.digest("hex")

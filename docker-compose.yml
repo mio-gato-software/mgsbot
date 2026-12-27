@@ -2,6 +2,9 @@ services:
   bot:
     build: .
     restart: unless-stopped
+    # Leave room for the app's 10-second graceful-shutdown watchdog before
+    # Docker sends SIGKILL (the default grace period is also 10 seconds).
+    stop_grace_period: 15s
     volumes:
       # The app reads base settings from .env at startup. Owner overrides
       # and credentials persist in a separate volume outside memory.
@@ -11,6 +14,12 @@ services:
       - ./audios:/app/audios
       - ./logs:/app/logs
     # Liveness is inherited from the HEALTHCHECK instruction in the Dockerfile.
+    # Bound the container log so stdout cannot fill the host disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   private-settings:

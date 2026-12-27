@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { atomicWriteFile } from "../utils.ts";
 import { CHAPTERS_DIR } from "./chapters.ts";
 import { EPISODES_DIR } from "./episodes.ts";
 import { RELATIONSHIPS_DIR } from "./relationships.ts";
@@ -104,6 +104,9 @@ export async function initMemoryDirs(): Promise<void> {
 	if (!existsSync(CHAPTERS_DIR)) mkdirSync(CHAPTERS_DIR, { recursive: true });
 	// Create semantic.json if it doesn't exist
 	if (!existsSync(SEMANTIC_PATH)) {
-		await writeFile(SEMANTIC_PATH, JSON.stringify(wrapVersioned([]), null, 2));
+		await atomicWriteFile(
+			SEMANTIC_PATH,
+			JSON.stringify(wrapVersioned([]), null, 2),
+		);
 	}
 }

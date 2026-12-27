@@ -47,8 +47,10 @@ export function defineTool<T>(definition: {
 			return {
 				args,
 				key: JSON.stringify([definition.name, definition.key?.(args) ?? args]),
+				// A tool-specific check can add protection, never disable the
+				// shared private-data scan of its arguments.
 				private:
-					definition.private?.(args) ??
+					definition.private?.(args) === true ||
 					hasPrivateQueryData(JSON.stringify(args)),
 				run: () => definition.run(args),
 			};

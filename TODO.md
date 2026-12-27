@@ -9,6 +9,24 @@ Living document. Rules:
 
 ## Pending
 
+### Make the health check reflect the last verified memory backup
+
+- **Why** — A failed hourly snapshot now alerts the owner, but `runtime-health.json` has no backup state. Docker can keep reporting healthy while the last verified snapshot is stale.
+- **What to do** — Record the latest successful backup and a bounded failure state; make `--healthcheck` fail after a suitable stale interval (for example 24 hours). Preserve the startup guarantee and allow a fresh install's first backup.
+- **Size** — Small to medium. Added 2026-12-26.
+
+### Revalidate Browserbase Fetch destinations against DNS rebinding
+
+- **Why** — The direct reader resolves and validates every destination address before pinning it. Browserbase Fetch checks the URL locally, then the provider resolves the hostname again; a short-TTL hostname could resolve to a private address there.
+- **What to do** — Confirm and document whether Browserbase guarantees destination filtering, otherwise stop using Fetch for untrusted URLs or route it through a guarded transport. Test a hostname whose answer changes between validation and fetching.
+- **Size** — Medium; depends on provider guarantees. Added 2026-12-26.
+
+### Harden file modes for runtime secrets, metrics and temporary media
+
+- **Why** — Under a default umask, `.env`, existing chat logs, promotion metrics and temporary media can be group/world-readable. The README recommends `umask 077`, but services do not always apply it.
+- **What to do** — audit startup file modes, create private directories as 0700 and private files as 0600, and document how existing installations should correct their permissions without surprising an operator.
+- **Size** — Small. Added 2026-12-26.
+
 ### Verify video delivery through the Telegram client and live Gemini analysis
 
 - **Why** — The OpenAI reader recognized visual changes and sound in a synthetic clip. Automated tests simulate Telegram updates and Gemini responses.

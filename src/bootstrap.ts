@@ -3,7 +3,7 @@ import { alertOwner, setAlertSink } from "./alerts.ts";
 import type { ChannelRuntime } from "./contracts/channel.ts";
 import { sendText } from "./contracts/messaging.ts";
 import { access } from "./core/access.ts";
-import { log } from "./logger.ts";
+import { log, summarizeError } from "./logger.ts";
 import { initializePlugins } from "./plugins/loader.ts";
 import { formatAutomaticProviderAlert } from "./provider-options.ts";
 import { isDev } from "./utils.ts";
@@ -98,7 +98,17 @@ export async function startApplication(
 	);
 	if (durable)
 		backgroundTasks.every("embedding-cache", 60_000, flushEmbeddingCache);
-	backgroundTasks.every("backup", 3_600_000, () => runMemoryBackup());
+	backgroundTasks.every("backup", 3_600_000, async () => {
+		try {
+			await runMemoryBackup();
+		} catch (error) {
+			await alertOwner(
+				"memory-backup",
+				`Memory backup failed (${summarizeError(error)}); the last verified snapshot may be stale. Check the service log.`,
+			);
+			throw error;
+		}
+	});
 	if (durable) {
 		backgroundTasks.every(
 			"promotion-retry",

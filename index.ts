@@ -97,6 +97,7 @@ if (behaviorConfigIndex !== -1) {
 
 if (initProfile || showProfile || syncProfile || initRules || showRules) {
 	const {
+		BOT_CONFIG_PATH,
 		BOT_PROFILE_PATH,
 		formatProfileStatus,
 		syncManualProfileToConfig,
@@ -118,7 +119,7 @@ if (initProfile || showProfile || syncProfile || initRules || showRules) {
 		const profile = syncManualProfileToConfig();
 		console.log(
 			profile
-				? `Synced ${BOT_PROFILE_PATH} into memory/bot_config.json.`
+				? `Synced ${BOT_PROFILE_PATH} into ${BOT_CONFIG_PATH}.`
 				: `Could not sync ${BOT_PROFILE_PATH}; check that it exists and has required fields.`,
 		);
 	}

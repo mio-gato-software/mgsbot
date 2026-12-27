@@ -27,7 +27,7 @@ export function isPublicLookupUrl(value: string): boolean {
 			["https:", "http:"].includes(url.protocol) &&
 			!url.username &&
 			!url.password &&
-			!containsPrivateData(
+			!hasPrivateQueryData(
 				decodeURIComponent(url.pathname + url.search + url.hash),
 			) &&
 			![...url.searchParams.keys()].some((key) =>
